@@ -1,6 +1,17 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
 venv/
 .venv/
-__pycache__/
+
+# Jupyter
 .ipynb_checkpoints/
-*.pyc
+
+# Environment
 .env
+
+# OS
+.DS_Store
+Thumbs.db

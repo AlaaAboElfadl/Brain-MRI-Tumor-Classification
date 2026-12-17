@@ -1,95 +1,166 @@
-# Computer Vision Section Tasks — ANN vs CNN & VGG16 (Two Separate Projects)
+# 🧠 Brain MRI Tumor Classification
 
-هذا المجلد يحتوي على **مشروعين منفصلين بالكامل** (لشخصين مختلفين)، وكل مشروع يتكون من **ملفين Notebook (`.ipynb`)** باستخدام **TensorFlow / Keras** للتشغيل محلياً (Local).
+A Deep Learning project for detecting and classifying brain tumors from MRI images using Artificial Neural Networks (ANN), Custom Convolutional Neural Networks (CNN), and Transfer Learning with VGG16.
 
----
+## 📌 Project Overview
 
-## هيكل المشروع (Folder Structure)
+Brain tumors are among the critical medical conditions that require accurate and early diagnosis.
+
+This project explores the application of Deep Learning in medical image classification by developing and comparing three different architectures:
+
+- Artificial Neural Network (ANN)
+- Custom Convolutional Neural Network (CNN)
+- VGG16 using Transfer Learning
+
+The goal is to classify brain MRI images into four categories and evaluate the performance of different deep learning approaches.
+
+## 🎯 Project Objectives
+
+- Build an ANN model for brain MRI classification.
+- Design and train a Custom CNN architecture.
+- Apply Transfer Learning using the VGG16 architecture.
+- Compare the performance of different deep learning models.
+- Explore the use of AI in medical image analysis.
+
+## 📂 Dataset
+
+The project uses the **Brain Tumor MRI Dataset** from Kaggle.
+
+**Dataset Source:**  
+[Brain Tumor MRI Dataset – Kaggle](https://www.kaggle.com/datasets/masoudnickparvar/brain-tumor-mri-dataset)
+
+The dataset contains four classes:
+
+| Class | Description |
+|---|---|
+| Glioma | Glioma tumor |
+| Meningioma | Meningioma tumor |
+| Pituitary | Pituitary tumor |
+| No Tumor | No detectable tumor |
+
+## 🤖 Models Implemented
+
+### 1. Artificial Neural Network (ANN)
+A baseline deep learning approach used to classify MRI images based on extracted image features.
+
+### 2. Custom Convolutional Neural Network (CNN)
+A custom CNN architecture designed to automatically learn spatial features from MRI images for classification.
+
+### 3. VGG16 – Transfer Learning
+A pre-trained VGG16 architecture adapted for brain tumor classification using transfer learning.
+
+## 💾 Saved Models
+
+The repository includes two directories containing the trained `.keras` model files (managed with **Git LFS**):
+
+- **`saved_models_ann/`** – Stores the trained ANN model (`best_brain_tumor_ann.keras`).
+- **`saved_models_cnn_vgg/`** – Stores the trained Custom CNN and VGG16 models (`exp4_vgg16_frozen.keras`, `best_brain_tumor_cnn_vgg.keras`, `best_brain_vgg16_finetuned.keras`).
+
+These models are included directly in the repository so they can be reused for evaluation and prediction without retraining.
+
+## 🛠️ Technologies & Libraries
+
+- Python
+- TensorFlow / Keras
+- NumPy
+- Pandas
+- Matplotlib
+- Seaborn
+- Scikit-learn
+- OpenCV
+
+## 📁 Project Structure
 
 ```text
-Task for Section/
+Brain-MRI-Tumor-Classification/
+│
+├── 01_BrainTumor_ANN.ipynb
+├── 02_BrainTumor_CNN_VGG16.ipynb
+│
+├── data/
+│   └── brain-tumor-mri-dataset/
+│       ├── Training/
+│       └── Testing/
+│
+├── saved_models_ann/
+│   └── best_brain_tumor_ann.keras
+│
+├── saved_models_cnn_vgg/
+│   ├── best_brain_tumor_cnn_vgg.keras
+│   ├── best_brain_vgg16_finetuned.keras
+│   └── exp4_vgg16_frozen.keras
+│
 ├── requirements.txt
-├── README.md
-├── Person1_BrainTumor/
-│   ├── 01_BrainTumor_ANN.ipynb
-│   └── 02_BrainTumor_CNN_VGG16.ipynb
-└── Person2_IntelScenes/
-    ├── 01_IntelScenes_ANN.ipynb
-    └── 02_IntelScenes_CNN_VGG16.ipynb
+├── .gitattributes
+├── .gitignore
+└── README.md
 ```
 
----
+## 📦 Repository Contents & Git LFS
 
-## 1. تجهيز البيئة محلياً (Local Setup)
+Both the dataset (`data/brain-tumor-mri-dataset/`) and the trained model weights (`saved_models_ann/` and `saved_models_cnn_vgg/`) are included in this GitHub repository so the project can be cloned and run directly without manual downloads.
 
-> **ملاحظة مهمة لمستخدمي Windows:**
-> تم فحص البيئة وظهر أن لديك **Python 3.11** (و `tensorflow` و `kagglehub` و `jupyter` غير مثبتة بعد في البيئة الافتراضية). يُفضّل إنشاء Virtual Environment وتثبيت المكتبات بداخلها:
+Because the trained `.keras` model files are large (up to ~112 MB each), they are tracked using **Git Large File Storage (Git LFS)**. Make sure [Git LFS](https://git-lfs.com/) is installed before cloning so the full model weights are downloaded automatically.
 
-افتح PowerShell داخل مجلد المشروع ونفّذ الأوامر التالية:
+## ⚙️ Installation & Usage
 
-```powershell
-# 1) إنشاء بيئة افتراضية (اختياري لكنه الأفضل)
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
+### 1. Install Git LFS & Clone the Repository
 
-# 2) تحديث pip وتثبيت المكتبات المطلوبة
-python -m pip install --upgrade pip
+```bash
+git lfs install
+git clone https://github.com/AlaaAboElfadl/Brain-MRI-Tumor-Classification.git
+
+cd Brain-MRI-Tumor-Classification
+```
+
+If you already cloned the repository without Git LFS enabled, fetch the model files with:
+
+```bash
+git lfs pull
+```
+
+### 2. Install Dependencies
+
+```bash
 pip install -r requirements.txt
-
-# 3) تشغيل Jupyter Notebook (أو افتح الملفات مباشرة من VS Code واختار كيرنل .venv)
-jupyter notebook
 ```
 
-> **ملاحظة عن كارت الشاشة (GPU) على Windows:**
-> - على Windows مباشرةً، إصدارات TensorFlow 2.11+ تعمل على **CPU** تلقائياً.
-> - كل نوتبوك فيه متغير `FAST_MODE = False` في أعلى الملف؛ لو جهازك بطيء أثناء التجربة الأولية تقدر تغيره إلى `True` لتجربة الكود بسرعة (Epochs أقل)، وبعدين ترجعه `False` للتدريب الكامل وأفضل نتائج.
-> - لو عندك WSL2 مع CUDA أو جهاز فيه GPU مدعوم، النوتبوك يفعّل `memory_growth` تلقائياً لاستغلال الـ GPU بأمان.
+### 3. Run the Notebooks
+
+The dataset (`data/brain-tumor-mri-dataset/`) and pre-trained models (`saved_models_ann/` and `saved_models_cnn_vgg/`) are already in place. Open `01_BrainTumor_ANN.ipynb` or `02_BrainTumor_CNN_VGG16.ipynb` using Jupyter Notebook or Google Colab to explore, train, or evaluate the models.
+
+## 📊 Model Evaluation
+
+The models can be evaluated using standard classification metrics:
+
+- Accuracy
+- Precision
+- Recall
+- F1-Score
+- Confusion Matrix
+
+These metrics provide insights into the classification performance of each architecture.
+
+## 🚀 Future Improvements
+
+- Experiment with additional deep learning architectures.
+- Apply advanced data augmentation techniques.
+- Improve model generalization.
+- Develop a web application for interactive brain MRI classification.
+- Explore model optimization and deployment.
+
+## ⚠️ Disclaimer
+
+This project is developed for educational and research purposes only. It is not intended to replace professional medical diagnosis or clinical evaluation.
+
+## 👨‍💻 Author
+
+**Alaa Abo Elfadl**
+
+AI & Data Science Student
+
+- GitHub: [AlaaAboElfadl](https://github.com/AlaaAboElfadl)
 
 ---
 
-## 2. تحميل الداتاسيت (طريقتان — أوتوماتيك أو يدوي)
-
-كل نوتبوك مبرمج بحيث:
-1. يبحث أولاً عن الداتاسيت محلياً داخل مجلد `data/`.
-2. إذا لم يجدها، يقوم تلقائياً بتحميلها من Kaggle باستخدام مكتبة `kagglehub` (لا تحتاج `kaggle.json` للبيانات العامة، فقط اتصال إنترنت).
-
-### أو التحميل اليدوي من Kaggle (لو حابب تنزلهم بنفسك):
-- **مشروع الشخص الأول (Brain Tumor MRI):**
-  - الرابط: `https://www.kaggle.com/datasets/masoudnickparvar/brain-tumor-mri-dataset`
-  - فك الضغط داخل: `Person1_BrainTumor/data/brain-tumor-mri-dataset/` (بحيث يحتوي على `Training/` و `Testing/`).
-
-- **مشروع الشخص الثاني (Intel Image Classification):**
-  - الرابط: `https://www.kaggle.com/datasets/puneet6060/intel-image-classification`
-  - فك الضغط داخل: `Person2_IntelScenes/data/intel-image-classification/` (بحيث يحتوي على `seg_train/` و `seg_test/`).
-
----
-
-## 3. ملخص التجارب داخل كل مشروع
-
-### الشخص الأول — Brain Tumor MRI (4 Classes: Glioma, Meningioma, No Tumor, Pituitary)
-1. **`01_BrainTumor_ANN.ipynb`** (صور Grayscale `64×64`):
-   - **Exp 1:** Baseline Shallow ANN (`Dense 128`)
-   - **Exp 2:** Deeper ANN (`512 → 256 → 128`)
-   - **Exp 3:** Regularized ANN (`BatchNormalization + Dropout`)
-   - **Exp 4:** Weight Decay (`L2`) + `ReduceLROnPlateau` + `EarlyStopping`
-   - **Exp 5:** Optimizer Comparison (`RMSprop`) + Balanced `class_weight`
-2. **`02_BrainTumor_CNN_VGG16.ipynb`** (صور `128×128×3`):
-   - **Exp 1:** Baseline Custom CNN (2 Conv Blocks)
-   - **Exp 2:** Deeper VGG-Style Custom CNN (`BatchNorm + GlobalAveragePooling2D + Dropout`)
-   - **Exp 3:** Custom CNN + Medical-Safe Data Augmentation
-   - **Exp 4:** Transfer Learning — `VGG16` (Feature Extraction, Frozen Base)
-   - **Exp 5:** `VGG16` Fine-Tuning (Unfreezing `block5` with LR `1e-5`)
-
-### الشخص الثاني — Intel Image Classification (6 Classes: Buildings, Forest, Glacier, Mountain, Sea, Street)
-1. **`01_IntelScenes_ANN.ipynb`** (صور RGB `64×64×3`):
-   - **Exp 1:** Baseline MLP with `SGD + Momentum`
-   - **Exp 2:** Deeper Pyramid MLP (`512 → 256 → 128`) with `Adam`
-   - **Exp 3:** `LeakyReLU` + `BatchNormalization`
-   - **Exp 4:** `Dropout` + `L2 Regularization` + `Label Smoothing`
-   - **Exp 5:** Tuned ANN + Mild Data Augmentation + LR Scheduling
-2. **`02_IntelScenes_CNN_VGG16.ipynb`** (صور RGB `150×150×3`):
-   - **Exp 1:** Baseline 3-Block Custom CNN
-   - **Exp 2:** Paired-Conv CNN + `BatchNorm` + `SpatialDropout2D` + `GAP`
-   - **Exp 3:** Custom CNN + Scene Data Augmentation + `Label Smoothing`
-   - **Exp 4:** Transfer Learning — `VGG16` (Frozen ImageNet Backbone)
-   - **Exp 5:** `VGG16` Fine-Tuning (Unfreezing `block4` & `block5` top layers with LR `1e-5`)
+⭐ If you find this project interesting, consider giving it a star!
