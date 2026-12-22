@@ -74,8 +74,14 @@ These models are included directly in the repository so they can be reused for e
 ```text
 Brain-MRI-Tumor-Classification/
 │
-├── 01_BrainTumor_ANN.ipynb
-├── 02_BrainTumor_CNN_VGG16.ipynb
+├── app/
+│   ├── app.py
+│   └── .streamlit/
+│       └── config.toml
+│
+├── notebookes/
+│   ├── 01_BrainTumor_ANN.ipynb
+│   └── 02_BrainTumor_CNN_VGG16.ipynb
 │
 ├── data/
 │   └── brain-tumor-mri-dataset/
@@ -95,6 +101,15 @@ Brain-MRI-Tumor-Classification/
 ├── .gitignore
 └── README.md
 ```
+
+## 🌐 Interactive Streamlit Web App
+
+The project includes an interactive Streamlit dashboard (`app/app.py`) with:
+
+- **MRI Diagnosis:** Upload any brain MRI image or pick a sample directly from the local test set (`data/brain-tumor-mri-dataset/Testing/`) for real-time 4-class prediction.
+- **Grad-CAM Explainability:** Visualizes which MRI regions influenced VGG16's prediction (`block5_conv3`) with an adjustable heatmap overlay.
+- **Multi-Model Comparison:** Switch between `VGG16 Fine-Tuned` (86.19%), `Best ANN` (84.87%), and `VGG16 Frozen` (83.44%), or compare all 3 side-by-side with an average ensemble consensus.
+- **Model Benchmarks & Dataset Explorer:** Interactive Plotly charts comparing all 10 experiments, per-class Precision/Recall/F1 metrics, and a browsable MRI gallery.
 
 ## 📦 Repository Contents & Git LFS
 
@@ -125,9 +140,18 @@ git lfs pull
 pip install -r requirements.txt
 ```
 
-### 3. Run the Notebooks
+### 3. Launch the Streamlit Web App
 
-The dataset (`data/brain-tumor-mri-dataset/`) and pre-trained models (`saved_models_ann/` and `saved_models_cnn_vgg/`) are already in place. Open `01_BrainTumor_ANN.ipynb` or `02_BrainTumor_CNN_VGG16.ipynb` using Jupyter Notebook or Google Colab to explore, train, or evaluate the models.
+```bash
+cd app
+streamlit run app.py
+```
+
+*(You can also run `streamlit run app/app.py` directly from the repository root.)*
+
+### 4. Run the Notebooks
+
+The dataset (`data/brain-tumor-mri-dataset/`) and pre-trained models (`saved_models_ann/` and `saved_models_cnn_vgg/`) are already in place. Open `notebookes/01_BrainTumor_ANN.ipynb` or `notebookes/02_BrainTumor_CNN_VGG16.ipynb` using Jupyter Notebook or Google Colab to explore, train, or evaluate the models.
 
 ## 📊 Model Evaluation
 
