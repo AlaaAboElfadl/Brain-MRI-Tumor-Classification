@@ -484,6 +484,25 @@ def predict_image(image: Image.Image, model_key: str) -> tuple[np.ndarray, np.nd
     return probs, batch
 
 
+@st.cache_resource(show_spinner=False)
+def get_vgg_gradcam_parts(model_key: str):
+    """Cache the VGG16 sub-model and tail layers to avoid graph buildup in cloud RAM."""
+    from tensorflow import keras
+
+    model = load_keras_model(model_key)
+    vgg_layer = model.get_layer("vgg16")
+    last_conv = vgg_layer.get_layer("block5_conv3")
+    vgg_extractor = keras.Model(
+        inputs=vgg_layer.input, outputs=[last_conv.output, vgg_layer.output]
+    )
+    tail_layers = [
+        layer
+        for layer in model.layers
+        if layer.name not in (model.layers[0].name, "vgg16")
+    ]
+    return vgg_extractor, tail_layers
+
+
 def compute_gradcam_overlay(
     image: Image.Image,
     model_key: str,
@@ -497,20 +516,8 @@ def compute_gradcam_overlay(
         return None
 
     import tensorflow as tf
-    from tensorflow import keras
 
-    model = load_keras_model(model_key)
-    vgg_layer = model.get_layer("vgg16")
-    last_conv = vgg_layer.get_layer("block5_conv3")
-
-    vgg_extractor = keras.Model(
-        inputs=vgg_layer.input, outputs=[last_conv.output, vgg_layer.output]
-    )
-    tail_layers = [
-        layer
-        for layer in model.layers
-        if layer.name not in (model.layers[0].name, "vgg16")
-    ]
+    vgg_extractor, tail_layers = get_vgg_gradcam_parts(model_key)
 
     img_tensor = tf.convert_to_tensor(batch, dtype=tf.float32)
     with tf.GradientTape() as tape:
