@@ -1,29 +1,41 @@
 from __future__ import annotations
 
 import json
-import os
 import random
-import re
-import tempfile
-import zipfile
+import sys
 from pathlib import Path
 from typing import Any
 
-os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
-
-import matplotlib
 import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import torch
+import torch.nn.functional as F
 from PIL import Image
+
+# ---------------------------------------------------------------------------
+# Resolve project root and import shared PyTorch modules
+# ---------------------------------------------------------------------------
+_SCRIPT_DIR = Path(__file__).resolve().parent
+BASE_DIR = (
+    _SCRIPT_DIR
+    if (_SCRIPT_DIR / "saved_models_cnn_vgg").is_dir()
+    else _SCRIPT_DIR.parent
+)
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+from src.dataset import crop_brain_roi, preprocess_pil_image  # noqa: E402
+from src.gradcam import compute_gradcam_overlay as pytorch_gradcam_overlay  # noqa: E402
+from src.models import load_checkpoint  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Page configuration
 # ---------------------------------------------------------------------------
 st.set_page_config(
-    page_title="Brain MRI Tumor Classification",
+    page_title="NeuroScan — Brain MRI Classification",
     page_icon="🧠",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -32,44 +44,45 @@ st.set_page_config(
 # ---------------------------------------------------------------------------
 # Project constants & metadata
 # ---------------------------------------------------------------------------
-_SCRIPT_DIR = Path(__file__).resolve().parent
-BASE_DIR = (
-    _SCRIPT_DIR
-    if (_SCRIPT_DIR / "saved_models_cnn_vgg").is_dir()
-    else _SCRIPT_DIR.parent
-)
 DATA_DIR = BASE_DIR / "data" / "brain-tumor-mri-dataset"
 TRAIN_DIR = DATA_DIR / "Training"
 TEST_DIR = DATA_DIR / "Testing"
+MODELS_DIR = BASE_DIR / "saved_models_cnn_vgg"
+METRICS_PATH = MODELS_DIR / "metrics.json"
 
 CLASS_NAMES = ["glioma", "meningioma", "notumor", "pituitary"]
 
 CLASS_INFO: dict[str, dict[str, str]] = {
     "glioma": {
         "label": "Glioma Tumor",
-        "color": "#f43f5e",
-        "bg": "rgba(244, 63, 94, 0.14)",
+        "short": "Glioma",
+        "color": "#fb7185",
+        "bg": "rgba(244, 63, 94, 0.10)",
+        "border": "rgba(251, 113, 133, 0.30)",
         "badge": "Tumor Detected",
         "summary": (
-            "Gliomas originate in the glial cells that surround and support neurons "
-            "in the brain and spinal cord. They vary in grade and require specialist "
-            "neuroradiology review."
+            "Gliomas originate in the glial cells supporting neurons in the brain and "
+            "spinal cord. They vary in grade and require specialist neuroradiology review."
         ),
     },
     "meningioma": {
         "label": "Meningioma Tumor",
-        "color": "#f59e0b",
-        "bg": "rgba(245, 158, 11, 0.14)",
+        "short": "Meningioma",
+        "color": "#fbbf24",
+        "bg": "rgba(245, 158, 11, 0.10)",
+        "border": "rgba(251, 191, 36, 0.30)",
         "badge": "Tumor Detected",
         "summary": (
-            "Meningiomas arise from the meninges—the protective membranes surrounding "
-            "the brain and spinal cord. Most meningiomas are slow-growing and benign."
+            "Meningiomas arise from the meninges—the protective membranes surrounding the "
+            "brain and spinal cord. Most are well-circumscribed, slow-growing, and benign."
         ),
     },
     "notumor": {
         "label": "No Tumor",
-        "color": "#10b981",
-        "bg": "rgba(16, 185, 129, 0.14)",
+        "short": "No Tumor",
+        "color": "#34d399",
+        "bg": "rgba(16, 185, 129, 0.10)",
+        "border": "rgba(52, 211, 153, 0.30)",
         "badge": "Normal Scan",
         "summary": (
             "No signs of glioma, meningioma, or pituitary tumor were detected by the "
@@ -78,8 +91,10 @@ CLASS_INFO: dict[str, dict[str, str]] = {
     },
     "pituitary": {
         "label": "Pituitary Tumor",
-        "color": "#a855f7",
-        "bg": "rgba(168, 85, 247, 0.14)",
+        "short": "Pituitary",
+        "color": "#c084fc",
+        "bg": "rgba(168, 85, 247, 0.10)",
+        "border": "rgba(192, 132, 252, 0.30)",
         "badge": "Tumor Detected",
         "summary": (
             "Pituitary tumors develop in the pituitary gland at the base of the brain. "
@@ -88,258 +103,545 @@ CLASS_INFO: dict[str, dict[str, str]] = {
     },
 }
 
+
+def _load_metrics_json() -> dict[str, Any]:
+    if METRICS_PATH.exists():
+        try:
+            return json.loads(METRICS_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+    return {}
+
+
+def _format_params(count: int | str) -> str:
+    if isinstance(count, str):
+        return count
+    if count >= 1_000_000:
+        return f"{count / 1_000_000:.2f}M"
+    if count >= 1_000:
+        return f"{count / 1_000:.1f}K"
+    return str(count)
+
+
+def _short_gpu_name(raw: str) -> str:
+    cleaned = raw.replace("NVIDIA GeForce ", "").replace(" Laptop GPU", "")
+    return cleaned.strip()
+
+
+METRICS_DATA = _load_metrics_json()
+_SAVED_META = METRICS_DATA.get("saved_models", {})
+_VGG_SZ = int(_SAVED_META.get("vgg16_finetuned", {}).get("img_size", 224))
+_CNN_SZ = int(_SAVED_META.get("custom_cnn", {}).get("img_size", 128))
+
 MODEL_REGISTRY: dict[str, dict[str, Any]] = {
     "vgg16_finetuned": {
-        "name": "VGG16 Fine-Tuned (Best Overall)",
+        "name": f"VGG16 Fine-Tuned ({float(_SAVED_META.get('vgg16_finetuned', {}).get('Test Acc (%)', 0.0)):.1f}%)",
         "short_name": "VGG16 Fine-Tuned",
-        "path": BASE_DIR / "saved_models_cnn_vgg" / "best_brain_tumor_cnn_vgg.keras",
-        "input_size": (128, 128),
+        "path": MODELS_DIR / "best_brain_vgg16_finetuned.pt",
+        "input_size": (_VGG_SZ, _VGG_SZ),
         "color_mode": "RGB",
         "preprocess": "vgg16",
         "gradcam": True,
-        "test_acc": 86.19,
-        "val_acc": 92.50,
-        "params": "14.85M",
-        "notebook": "02_BrainTumor_CNN_VGG16.ipynb (Exp 5)",
+        "gradcam_label": f"VGG16 Block 5 · {_VGG_SZ}×{_VGG_SZ}",
+        "test_acc": float(_SAVED_META.get("vgg16_finetuned", {}).get("Test Acc (%)", 0.0)),
+        "val_acc": float(_SAVED_META.get("vgg16_finetuned", {}).get("Val Acc (%)", 0.0)),
+        "params": _format_params(_SAVED_META.get("vgg16_finetuned", {}).get("Params", 14_848_068)),
+        "notebook": "Exp 5 · Blocks 4–5 FT",
         "description": (
-            "Pre-trained VGG16 backbone with Block 5 unfrozen and fine-tuned at "
-            "Adam(1e-5) + GlobalAveragePooling2D + BatchNorm + Dense(256) + Dropout(0.5)."
-        ),
-    },
-    "ann_best": {
-        "name": "Best ANN — RMSprop + Class Weights",
-        "short_name": "Best ANN",
-        "path": BASE_DIR / "saved_models_ann" / "best_brain_tumor_ann.keras",
-        "input_size": (64, 64),
-        "color_mode": "L",
-        "preprocess": "builtin_rescale",
-        "gradcam": False,
-        "test_acc": 84.87,
-        "val_acc": 90.54,
-        "params": "2.27M",
-        "notebook": "01_BrainTumor_ANN.ipynb (Exp 5)",
-        "description": (
-            "Deep MLP (512-256-128) on 64×64 grayscale MRIs with built-in rescaling, "
-            "L2 regularization, BatchNorm, Dropout, RMSprop, and balanced class weights."
+            "Pre-trained ImageNet VGG16 backbone with Brain ROI Auto-Cropping, "
+            "Blocks 4 & 5 unfrozen, and fine-tuned at 224×224 with AdamW + CosineLR."
         ),
     },
     "vgg16_frozen": {
-        "name": "VGG16 Frozen Feature Extractor",
+        "name": f"VGG16 Frozen ({float(_SAVED_META.get('vgg16_frozen', {}).get('Test Acc (%)', 0.0)):.1f}%)",
         "short_name": "VGG16 Frozen",
-        "path": BASE_DIR / "saved_models_cnn_vgg" / "exp4_vgg16_frozen.keras",
-        "input_size": (128, 128),
+        "path": MODELS_DIR / "exp4_vgg16_frozen.pt",
+        "input_size": (_VGG_SZ, _VGG_SZ),
         "color_mode": "RGB",
         "preprocess": "vgg16",
         "gradcam": True,
-        "test_acc": 83.44,
-        "val_acc": 89.46,
-        "params": "14.85M",
-        "notebook": "02_BrainTumor_CNN_VGG16.ipynb (Exp 4)",
+        "gradcam_label": f"VGG16 Block 5 · {_VGG_SZ}×{_VGG_SZ}",
+        "test_acc": float(_SAVED_META.get("vgg16_frozen", {}).get("Test Acc (%)", 0.0)),
+        "val_acc": float(_SAVED_META.get("vgg16_frozen", {}).get("Val Acc (%)", 0.0)),
+        "params": _format_params(_SAVED_META.get("vgg16_frozen", {}).get("Params", 14_848_068)),
+        "notebook": "Exp 4 · Frozen Backbone",
         "description": (
             "Frozen ImageNet VGG16 convolutional base paired with a custom trainable "
-            "classification head trained with data augmentation."
+            "PyTorch classification head and Brain ROI Auto-Cropping."
+        ),
+    },
+    "custom_cnn": {
+        "name": f"Best Custom CNN ({float(_SAVED_META.get('custom_cnn', {}).get('Test Acc (%)', 0.0)):.1f}%)",
+        "short_name": "Best Custom CNN",
+        "path": MODELS_DIR / "best_custom_cnn.pt",
+        "input_size": (_CNN_SZ, _CNN_SZ),
+        "color_mode": "RGB",
+        "preprocess": "rescale",
+        "gradcam": True,
+        "gradcam_label": f"Custom CNN Conv2 · {_CNN_SZ}×{_CNN_SZ}",
+        "test_acc": float(_SAVED_META.get("custom_cnn", {}).get("Test Acc (%)", 0.0)),
+        "val_acc": float(_SAVED_META.get("custom_cnn", {}).get("Val Acc (%)", 0.0)),
+        "params": _format_params(_SAVED_META.get("custom_cnn", {}).get("Params", 8_408_644)),
+        "notebook": "Exp 1–3 · From Scratch",
+        "description": (
+            "Best-performing Custom PyTorch CNN trained from scratch with Brain ROI Auto-Cropping."
         ),
     },
 }
 
-EXPERIMENTS_DATA = pd.DataFrame(
-    [
-        # Notebook 2 — CNN & VGG16
-        {
-            "Family": "VGG16 Transfer Learning",
-            "Experiment": "VGG16 Fine-Tuning (Block 5)",
-            "Params": 14_849_092,
-            "Epochs": 5,
-            "Train Acc (%)": 97.41,
-            "Val Acc (%)": 92.50,
-            "Test Acc (%)": 86.19,
-            "Test Loss": 0.8857,
-        },
-        {
-            "Family": "Custom CNN",
-            "Experiment": "Baseline Custom CNN",
-            "Params": 8_408_644,
-            "Epochs": 7,
-            "Train Acc (%)": 97.41,
-            "Val Acc (%)": 91.34,
-            "Test Acc (%)": 83.88,
-            "Test Loss": 0.9234,
-        },
-        {
-            "Family": "VGG16 Transfer Learning",
-            "Experiment": "VGG16 Feature Extraction (Frozen)",
-            "Params": 14_849_092,
-            "Epochs": 6,
-            "Train Acc (%)": 92.66,
-            "Val Acc (%)": 89.46,
-            "Test Acc (%)": 83.44,
-            "Test Loss": 0.7772,
-        },
-        {
-            "Family": "Custom CNN",
-            "Experiment": "Deeper CNN + BN + GAP + Dropout",
-            "Params": 423_268,
-            "Epochs": 14,
-            "Train Acc (%)": 90.13,
-            "Val Acc (%)": 90.54,
-            "Test Acc (%)": 79.25,
-            "Test Loss": 0.7246,
-        },
-        {
-            "Family": "Custom CNN",
-            "Experiment": "Deeper CNN + Data Augmentation",
-            "Params": 423_268,
-            "Epochs": 10,
-            "Train Acc (%)": 80.56,
-            "Val Acc (%)": 82.77,
-            "Test Acc (%)": 72.00,
-            "Test Loss": 0.8647,
-        },
-        # Notebook 1 — ANN
-        {
-            "Family": "ANN",
-            "Experiment": "ANN Exp 5: RMSprop + Class Weights",
-            "Params": 2_265_092,
-            "Epochs": 19,
-            "Train Acc (%)": 99.42,
-            "Val Acc (%)": 90.54,
-            "Test Acc (%)": 84.87,
-            "Test Loss": 1.0680,
-        },
-        {
-            "Family": "ANN",
-            "Experiment": "ANN Exp 4: BN + Dropout + L2 + LR Sched",
-            "Params": 2_265_092,
-            "Epochs": 14,
-            "Train Acc (%)": 98.30,
-            "Val Acc (%)": 88.75,
-            "Test Acc (%)": 82.19,
-            "Test Loss": 0.9985,
-        },
-        {
-            "Family": "ANN",
-            "Experiment": "ANN Exp 2: Deeper ANN (512-256-128)",
-            "Params": 2_262_404,
-            "Epochs": 20,
-            "Train Acc (%)": 96.34,
-            "Val Acc (%)": 86.96,
-            "Test Acc (%)": 79.94,
-            "Test Loss": 1.4804,
-        },
-        {
-            "Family": "ANN",
-            "Experiment": "ANN Exp 1: Baseline Shallow ANN",
-            "Params": 524_932,
-            "Epochs": 20,
-            "Train Acc (%)": 98.97,
-            "Val Acc (%)": 88.21,
-            "Test Acc (%)": 79.62,
-            "Test Loss": 1.2054,
-        },
-        {
-            "Family": "ANN",
-            "Experiment": "ANN Exp 3: Deeper ANN + BN + Dropout",
-            "Params": 2_265_092,
-            "Epochs": 20,
-            "Train Acc (%)": 90.92,
-            "Val Acc (%)": 80.27,
-            "Test Acc (%)": 72.25,
-            "Test Loss": 1.2861,
-        },
-    ]
-)
+if METRICS_DATA.get("experiments"):
+    EXPERIMENTS_DATA = pd.DataFrame(METRICS_DATA["experiments"])
+else:
+    EXPERIMENTS_DATA = pd.DataFrame(
+        [
+            {
+                "Family": "VGG16 Transfer Learning",
+                "Experiment": "Exp 5: VGG16 Fine-Tuning (Blocks 4–5, 224×224)",
+                "Params": 14_848_068,
+                "Epochs": 0,
+                "Train Acc (%)": 0.0,
+                "Val Acc (%)": 0.0,
+                "Test Acc (%)": 0.0,
+                "Test Loss": 0.0,
+            }
+        ]
+    )
 
-PER_CLASS_METRICS = pd.DataFrame(
-    [
-        # VGG16 Fine-Tuned (86.19% overall)
-        {"Model": "VGG16 Fine-Tuned", "Class": "Glioma", "Precision": 95.49, "Recall": 68.75, "F1-Score": 79.94},
-        {"Model": "VGG16 Fine-Tuned", "Class": "Meningioma", "Precision": 85.40, "Recall": 77.50, "F1-Score": 81.26},
-        {"Model": "VGG16 Fine-Tuned", "Class": "No Tumor", "Precision": 80.32, "Recall": 100.00, "F1-Score": 89.09},
-        {"Model": "VGG16 Fine-Tuned", "Class": "Pituitary", "Precision": 87.36, "Recall": 98.50, "F1-Score": 92.60},
-        # Best ANN (84.88% overall)
-        {"Model": "Best ANN", "Class": "Glioma", "Precision": 78.27, "Recall": 74.75, "F1-Score": 76.47},
-        {"Model": "Best ANN", "Class": "Meningioma", "Precision": 84.20, "Recall": 73.25, "F1-Score": 78.34},
-        {"Model": "Best ANN", "Class": "No Tumor", "Precision": 85.40, "Recall": 98.00, "F1-Score": 91.27},
-        {"Model": "Best ANN", "Class": "Pituitary", "Precision": 91.00, "Recall": 93.50, "F1-Score": 92.23},
-    ]
-)
+if METRICS_DATA.get("per_class_metrics"):
+    PER_CLASS_METRICS = pd.DataFrame(METRICS_DATA["per_class_metrics"])
+else:
+    PER_CLASS_METRICS = pd.DataFrame(
+        columns=["Model", "Class", "Precision", "Recall", "F1-Score"]
+    )
 
 # ---------------------------------------------------------------------------
-# Custom styling
+# Refined Clinical Workstation CSS
 # ---------------------------------------------------------------------------
 st.markdown(
     """
     <style>
-    .block-container {
-        padding-top: 1.5rem;
-        padding-bottom: 2.5rem;
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
+
+    :root {
+        --bg-canvas: #070b14;
+        --bg-surface: #0d1322;
+        --bg-elevated: #121a2d;
+        --border-subtle: rgba(148, 163, 184, 0.14);
+        --border-strong: rgba(148, 163, 184, 0.24);
+        --accent: #38bdf8;
+        --text-primary: #f1f5f9;
+        --text-secondary: #94a3b8;
+        --text-muted: #64748b;
     }
-    .hero-card {
-        background: linear-gradient(135deg, rgba(14, 165, 233, 0.16), rgba(99, 102, 241, 0.14));
-        border: 1px solid rgba(56, 189, 248, 0.28);
-        border-radius: 16px;
-        padding: 1.4rem 1.75rem;
-        margin-bottom: 1.25rem;
+
+    html, body, [class*="css"] {
+        font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
     }
-    .hero-title {
-        font-size: 1.95rem;
-        font-weight: 750;
-        margin: 0 0 0.3rem 0;
+
+    /* Hide default Streamlit deploy toolbar & footer chrome */
+    #MainMenu, footer, [data-testid="stToolbar"], [data-testid="stDecoration"], [data-testid="stStatusWidget"] {
+        display: none !important;
+    }
+    header[data-testid="stHeader"] {
+        background: transparent !important;
+        height: 0.75rem !important;
+    }
+
+    /* Selection & scrollbar theming */
+    ::selection {
+        background: rgba(56, 189, 248, 0.28);
         color: #f8fafc;
+    }
+    ::-webkit-scrollbar {
+        width: 7px;
+        height: 7px;
+    }
+    ::-webkit-scrollbar-track {
+        background: var(--bg-canvas);
+    }
+    ::-webkit-scrollbar-thumb {
+        background: rgba(148, 163, 184, 0.25);
+        border-radius: 999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+        background: rgba(148, 163, 184, 0.42);
+    }
+
+    /* Main container rhythm */
+    .block-container {
+        padding-top: 1.1rem !important;
+        padding-bottom: 2.2rem !important;
+        max-width: 1360px !important;
+    }
+
+    /* Sidebar polish */
+    section[data-testid="stSidebar"] {
+        background: var(--bg-surface) !important;
+        border-right: 1px solid var(--border-subtle) !important;
+    }
+    section[data-testid="stSidebar"] > div:first-child {
+        padding-top: 1.1rem !important;
+    }
+    .sidebar-brand {
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
+        margin-bottom: 0.9rem;
+    }
+    .sidebar-brand-icon {
+        width: 32px;
+        height: 32px;
+        border-radius: 9px;
+        background: rgba(56, 189, 248, 0.12);
+        border: 1px solid rgba(56, 189, 248, 0.28);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+    }
+    .sidebar-brand-title {
+        font-size: 1.02rem;
+        font-weight: 700;
+        color: var(--text-primary);
         letter-spacing: -0.02em;
+        line-height: 1.15;
     }
-    .hero-subtitle {
-        font-size: 0.98rem;
-        color: #cbd5e1;
-        margin: 0;
+    .sidebar-brand-sub {
+        font-size: 0.72rem;
+        color: var(--text-muted);
+        font-weight: 500;
     }
-    .diagnosis-card {
+
+    /* Tabular spec card in sidebar */
+    .spec-card {
+        background: rgba(7, 11, 20, 0.55);
+        border: 1px solid var(--border-subtle);
+        border-radius: 12px;
+        padding: 0.75rem 0.9rem;
+        margin: 0.55rem 0 0.85rem 0;
+    }
+    .spec-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 0.5rem;
+        padding: 0.28rem 0;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+        font-size: 0.81rem;
+    }
+    .spec-row:last-child {
+        border-bottom: none;
+        padding-bottom: 0;
+    }
+    .spec-key {
+        color: var(--text-secondary);
+        font-weight: 500;
+    }
+    .spec-val {
+        color: var(--text-primary);
+        font-family: 'JetBrains Mono', monospace;
+        font-variant-numeric: tabular-nums;
+        font-size: 0.78rem;
+        font-weight: 600;
+        text-align: right;
+    }
+    .spec-val-accent {
+        color: #38bdf8;
+    }
+    .sidebar-section-title {
+        font-size: 0.74rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--text-muted);
+        margin: 0.75rem 0 0.4rem 0;
+    }
+
+    /* Compact workstation top header */
+    .ws-header {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: center;
+        gap: 1rem;
+        background: var(--bg-surface);
+        border: 1px solid var(--border-subtle);
         border-radius: 14px;
-        padding: 1.25rem 1.4rem;
+        padding: 1rem 1.35rem;
+        margin-bottom: 1rem;
+        box-shadow: 0 10px 28px -18px rgba(0, 0, 0, 0.75);
+    }
+    .ws-title-group {
+        display: flex;
+        align-items: center;
+        gap: 0.85rem;
+    }
+    .ws-logo {
+        width: 40px;
+        height: 40px;
+        border-radius: 11px;
+        background: linear-gradient(145deg, rgba(56, 189, 248, 0.18), rgba(14, 165, 233, 0.06));
+        border: 1px solid rgba(56, 189, 248, 0.30);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+    }
+    .ws-title {
+        font-size: 1.38rem;
+        font-weight: 750;
+        color: var(--text-primary);
+        letter-spacing: -0.025em;
+        margin: 0;
+        line-height: 1.2;
+    }
+    .ws-subtitle {
+        font-size: 0.86rem;
+        color: var(--text-secondary);
+        margin: 0.18rem 0 0 0;
+    }
+    .ws-pills {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.45rem;
+        align-items: center;
+    }
+    .ws-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.38rem;
+        padding: 0.3rem 0.65rem;
+        border-radius: 999px;
+        background: rgba(15, 23, 42, 0.85);
+        border: 1px solid var(--border-subtle);
+        font-family: 'JetBrains Mono', monospace;
+        font-variant-numeric: tabular-nums;
+        font-size: 0.74rem;
+        font-weight: 500;
+        color: #cbd5e1;
+    }
+    .ws-pill-live {
+        border-color: rgba(52, 211, 153, 0.30);
+        color: #6ee7b7;
+        background: rgba(16, 185, 129, 0.08);
+    }
+    .ws-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: #34d399;
+        display: inline-block;
+    }
+
+    /* Tabs styling */
+    .stTabs [data-baseweb="tab-list"] {
+        gap: 0.35rem;
+        background: var(--bg-surface);
+        padding: 0.3rem;
+        border-radius: 11px;
+        border: 1px solid var(--border-subtle);
         margin-bottom: 1rem;
     }
-    .diagnosis-badge {
-        display: inline-block;
+    .stTabs [data-baseweb="tab"] {
+        height: 36px;
+        border-radius: 8px;
+        padding: 0 1rem;
+        color: var(--text-secondary);
+        font-weight: 500;
+        font-size: 0.86rem;
+        border: none !important;
+        background: transparent;
+        transition: background 0.15s ease, color 0.15s ease;
+    }
+    .stTabs [data-baseweb="tab"]:hover {
+        color: var(--text-primary);
+        background: rgba(148, 163, 184, 0.08);
+    }
+    .stTabs [aria-selected="true"] {
+        background: rgba(56, 189, 248, 0.14) !important;
+        color: #38bdf8 !important;
+        font-weight: 600 !important;
+    }
+    .stTabs [data-baseweb="tab-highlight"] {
+        display: none !important;
+    }
+
+    /* File uploader compact clinical dropzone */
+    [data-testid="stFileUploader"] section {
+        background: var(--bg-surface) !important;
+        border: 1px dashed rgba(56, 189, 248, 0.32) !important;
+        border-radius: 12px !important;
+        padding: 0.85rem 1.1rem !important;
+        transition: border-color 0.18s ease, background 0.18s ease;
+    }
+    [data-testid="stFileUploader"] section:hover {
+        border-color: rgba(56, 189, 248, 0.65) !important;
+        background: rgba(18, 26, 45, 0.9) !important;
+    }
+
+    /* MRI Image frames */
+    [data-testid="stImage"] img {
+        border-radius: 11px !important;
+        border: 1px solid var(--border-subtle) !important;
+        background: #02040a;
+    }
+    [data-testid="stImageCaption"] {
+        font-family: 'JetBrains Mono', monospace !important;
+        font-size: 0.74rem !important;
+        color: var(--text-secondary) !important;
+        margin-top: 0.35rem !important;
+    }
+
+    /* Clinical Diagnosis Card */
+    .diag-card {
+        border-radius: 14px;
+        padding: 1.2rem 1.35rem;
+        margin-bottom: 1rem;
+        box-shadow: 0 12px 28px -18px rgba(0, 0, 0, 0.8);
+    }
+    .diag-top {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 0.5rem;
+        margin-bottom: 0.65rem;
+    }
+    .diag-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
         padding: 0.22rem 0.65rem;
         border-radius: 999px;
-        font-size: 0.78rem;
+        font-size: 0.72rem;
         font-weight: 700;
         text-transform: uppercase;
-        letter-spacing: 0.05em;
-        margin-bottom: 0.5rem;
+        letter-spacing: 0.06em;
     }
-    .diagnosis-label {
-        font-size: 1.65rem;
-        font-weight: 800;
-        margin: 0.1rem 0 0.35rem 0;
-        color: #f8fafc;
+    .diag-model-tag {
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.73rem;
+        color: var(--text-secondary);
     }
-    .diagnosis-conf {
-        font-size: 1.05rem;
-        font-weight: 600;
+    .diag-main {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 0.75rem;
+        flex-wrap: wrap;
         margin-bottom: 0.55rem;
     }
-    .diagnosis-desc {
-        font-size: 0.9rem;
-        color: #cbd5e1;
-        line-height: 1.5;
-        margin: 0;
+    .diag-label {
+        font-size: 1.55rem;
+        font-weight: 800;
+        color: #f8fafc;
+        letter-spacing: -0.025em;
+        line-height: 1.15;
     }
-    .info-pill {
-        background: rgba(30, 41, 59, 0.8);
-        border: 1px solid rgba(148, 163, 184, 0.22);
-        border-radius: 12px;
-        padding: 0.85rem 1rem;
+    .diag-score {
+        font-family: 'JetBrains Mono', monospace;
+        font-variant-numeric: tabular-nums;
+        font-size: 1.45rem;
+        font-weight: 700;
+        line-height: 1;
+    }
+    .diag-bar-track {
+        width: 100%;
+        height: 6px;
+        border-radius: 999px;
+        background: rgba(148, 163, 184, 0.16);
+        overflow: hidden;
         margin-bottom: 0.75rem;
     }
-    .disclaimer-box {
-        background: rgba(245, 158, 11, 0.10);
-        border-left: 4px solid #f59e0b;
-        border-radius: 8px;
-        padding: 0.85rem 1rem;
-        font-size: 0.88rem;
-        color: #fde68a;
-        margin-top: 1rem;
+    .diag-bar-fill {
+        height: 100%;
+        border-radius: 999px;
+    }
+    .diag-desc {
+        font-size: 0.87rem;
+        color: #cbd5e1;
+        line-height: 1.55;
+        margin: 0;
+        max-width: 65ch;
+    }
+
+    /* Grad-CAM colorbar legend */
+    .gradcam-legend {
+        display: flex;
+        align-items: center;
+        gap: 0.65rem;
+        margin: 0.45rem 0 0.85rem 0;
+        padding: 0.45rem 0.75rem;
+        background: var(--bg-surface);
+        border: 1px solid var(--border-subtle);
+        border-radius: 9px;
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.72rem;
+        color: var(--text-secondary);
+    }
+    .gradcam-bar {
+        flex: 1;
+        height: 8px;
+        border-radius: 999px;
+        background: linear-gradient(90deg,#30123b,#4662d7,#36aaf9,#1ae4b6,#72fe5e,#c8ef34,#faba39,#f66b19,#cb2a04,#7a0403);
+    }
+
+    /* Metric cards */
+    [data-testid="stMetric"] {
+        background: var(--bg-surface);
+        border: 1px solid var(--border-subtle);
+        border-radius: 12px;
+        padding: 0.85rem 1.05rem;
+    }
+    [data-testid="stMetricLabel"] {
+        color: var(--text-secondary) !important;
+        font-size: 0.8rem !important;
+    }
+    [data-testid="stMetricValue"] {
+        font-family: 'JetBrains Mono', monospace !important;
+        font-variant-numeric: tabular-nums !important;
+        font-size: 1.55rem !important;
+        font-weight: 700 !important;
+        color: var(--text-primary) !important;
+    }
+
+    /* Section headings & subtle disclaimer */
+    .section-heading {
+        font-size: 1.02rem;
+        font-weight: 700;
+        color: var(--text-primary);
+        letter-spacing: -0.015em;
+        margin: 0.4rem 0 0.65rem 0;
+    }
+    .disclaimer-bar {
+        display: flex;
+        align-items: flex-start;
+        gap: 0.65rem;
+        background: rgba(245, 158, 11, 0.06);
+        border: 1px solid rgba(245, 158, 11, 0.22);
+        border-radius: 10px;
+        padding: 0.75rem 1rem;
+        font-size: 0.82rem;
+        color: #e2e8f0;
+        line-height: 1.5;
+        margin-top: 1.25rem;
+    }
+    .info-surface {
+        background: var(--bg-surface);
+        border: 1px solid var(--border-subtle);
+        border-radius: 12px;
+        padding: 1.15rem 1.3rem;
+        height: 100%;
+    }
+    .info-surface h4 {
+        margin-top: 0;
+        margin-bottom: 0.65rem;
+        font-size: 0.98rem;
+        color: var(--text-primary);
+    }
+    .info-surface p, .info-surface li {
+        font-size: 0.86rem;
+        color: #cbd5e1;
+        line-height: 1.6;
     }
     </style>
     """,
@@ -348,224 +650,82 @@ st.markdown(
 
 
 # ---------------------------------------------------------------------------
-# TensorFlow / Keras loading & inference helpers
+# PyTorch loading & inference helpers
 # ---------------------------------------------------------------------------
-def _strip_unsupported_keys(obj: Any, keys_to_remove: set[str]) -> Any:
-    """Recursively remove newer Keras serialization keys for backward compatibility."""
-    if isinstance(obj, dict):
-        return {
-            k: _strip_unsupported_keys(v, keys_to_remove)
-            for k, v in obj.items()
-            if k not in keys_to_remove
-        }
-    if isinstance(obj, list):
-        return [_strip_unsupported_keys(item, keys_to_remove) for item in obj]
-    return obj
+@st.cache_resource(show_spinner=False)
+def get_inference_device() -> torch.device:
+    if torch.cuda.is_available():
+        try:
+            _ = torch.empty((128, 128), device="cuda")
+            del _
+            return torch.device("cuda")
+        except RuntimeError:
+            return torch.device("cpu")
+    return torch.device("cpu")
 
 
-def _is_git_lfs_pointer(file_path: Path) -> bool:
-    try:
-        if file_path.stat().st_size > 1024:
-            return False
-        head = file_path.read_text(encoding="utf-8", errors="ignore")
-        return head.startswith("version https://git-lfs.github.com/spec/v1")
-    except OSError:
-        return False
-
-
-def _extract_unsupported_keys(err_msg: str) -> set[str]:
-    """Extract unrecognized/unexpected keyword argument names from Keras errors."""
-    found: set[str] = set()
-    # Pattern 1: unexpected keyword argument 'foo'
-    for m in re.findall(r"unexpected keyword argument ['\"]([a-zA-Z0-9_]+)['\"]", err_msg):
-        found.add(m)
-    # Pattern 2: Unrecognized keyword arguments passed to Layer: {'a': ..., 'b': ...}
-    for block in re.findall(r"Unrecognized keyword arguments[^:]*:\s*\{([^}]+)\}", err_msg):
-        for m in re.findall(r"['\"]([a-zA-Z0-9_]+)['\"]\s*:", block):
-            found.add(m)
-    return found
-
-
-@st.cache_resource(show_spinner="Loading deep learning model...")
-def load_keras_model(model_key: str):
-    """Load a saved .keras model with automatic compatibility across Keras 3 versions."""
-    from tensorflow import keras
-
+@st.cache_resource(show_spinner="Loading PyTorch model...")
+def load_pytorch_model(model_key: str):
+    """Load a saved PyTorch .pt checkpoint onto the active device."""
     spec = MODEL_REGISTRY[model_key]
     model_path: Path = spec["path"]
-
     if not model_path.exists():
-        raise FileNotFoundError(f"Model file not found: {model_path}")
-
-    if _is_git_lfs_pointer(model_path):
-        raise RuntimeError(
-            f"'{model_path.name}' is a Git LFS pointer file. "
-            "Run `git lfs pull` in the project directory to download the actual model weights."
+        raise FileNotFoundError(
+            f"PyTorch model file not found: {model_path}. "
+            "Run `python -m src.train` from the repository root to train and save the models."
         )
-
-    try:
-        return keras.models.load_model(model_path, compile=False)
-    except Exception as exc:
-        err_msg = str(exc)
-        unsupported_keys = {
-            "quantization_config",
-            "input_axes",
-            "output_axes",
-            "renorm",
-            "renorm_clipping",
-            "renorm_momentum",
-        }
-        detected = _extract_unsupported_keys(err_msg)
-        compat_markers = (
-            "Unrecognized keyword arguments",
-            "unexpected keyword argument",
-            "quantization_config",
-            "input_axes",
-            "output_axes",
-            "renorm",
-        )
-        if not detected and not any(marker in err_msg for marker in compat_markers):
-            raise
-        unsupported_keys.update(detected)
-
-        # Newer Keras 3.x releases serialize extra keys that older Keras 3.x runtimes
-        # reject. Strip unsupported keys in a temporary .keras archive and retry.
-        last_err: Exception = exc
-        for _ in range(6):
-            try:
-                with tempfile.TemporaryDirectory() as tmpdir:
-                    patched_path = Path(tmpdir) / model_path.name
-                    with zipfile.ZipFile(model_path, "r") as zin, zipfile.ZipFile(
-                        patched_path, "w", compression=zipfile.ZIP_STORED
-                    ) as zout:
-                        for item in zin.infolist():
-                            data = zin.read(item.filename)
-                            if item.filename == "config.json":
-                                cfg = json.loads(data.decode("utf-8"))
-                                cfg = _strip_unsupported_keys(cfg, unsupported_keys)
-                                data = json.dumps(cfg).encode("utf-8")
-                            zout.writestr(item, data)
-                    return keras.models.load_model(patched_path, compile=False)
-            except Exception as retry_err:
-                last_err = retry_err
-                new_keys = _extract_unsupported_keys(str(retry_err)) - unsupported_keys
-                if not new_keys:
-                    raise
-                unsupported_keys.update(new_keys)
-        raise last_err
+    device = get_inference_device()
+    model, ckpt = load_checkpoint(model_path, device=device)
+    return model, ckpt, device
 
 
-def preprocess_image(image: Image.Image, model_key: str) -> np.ndarray:
-    """Apply the exact preprocessing pipeline used during training."""
-    from tensorflow.keras.applications.vgg16 import preprocess_input as vgg16_preprocess
-
+def predict_image(
+    image: Image.Image, model_key: str
+) -> tuple[np.ndarray, torch.Tensor, Image.Image]:
+    """Return (probabilities_vector, preprocessed_tensor, cropped_roi_image) for a single MRI."""
+    model, ckpt, device = load_pytorch_model(model_key)
     spec = MODEL_REGISTRY[model_key]
-    img_resized = image.convert(spec["color_mode"]).resize(
-        spec["input_size"], Image.Resampling.BILINEAR
+    preprocess_mode = ckpt.get("preprocess", spec["preprocess"])
+    img_size = int(ckpt.get("img_size", spec["input_size"][0]))
+    use_crop = bool(ckpt.get("crop_brain", True))
+
+    roi_img = crop_brain_roi(image) if use_crop else image.convert("RGB")
+    tensor = preprocess_pil_image(
+        roi_img, preprocess=preprocess_mode, img_size=img_size, crop_brain=False
     )
-    arr = np.asarray(img_resized, dtype=np.float32)
-
-    if spec["color_mode"] == "L":
-        arr = arr[..., np.newaxis]
-
-    batch = np.expand_dims(arr, axis=0)
-
-    if spec["preprocess"] == "vgg16":
-        batch = vgg16_preprocess(batch)
-
-    return batch
-
-
-def predict_image(image: Image.Image, model_key: str) -> tuple[np.ndarray, np.ndarray]:
-    """Return (probabilities_vector, preprocessed_batch) for a single MRI image."""
-    model = load_keras_model(model_key)
-    batch = preprocess_image(image, model_key)
-    probs = model.predict(batch, verbose=0)[0].astype(np.float64)
-    return probs, batch
-
-
-@st.cache_resource(show_spinner=False)
-def get_vgg_gradcam_parts(model_key: str):
-    """Cache the VGG16 sub-model and tail layers to avoid graph buildup in cloud RAM."""
-    from tensorflow import keras
-
-    model = load_keras_model(model_key)
-    vgg_layer = model.get_layer("vgg16")
-    last_conv = vgg_layer.get_layer("block5_conv3")
-    vgg_extractor = keras.Model(
-        inputs=vgg_layer.input, outputs=[last_conv.output, vgg_layer.output]
-    )
-    tail_layers = [
-        layer
-        for layer in model.layers
-        if layer.name not in (model.layers[0].name, "vgg16")
-    ]
-    return vgg_extractor, tail_layers
+    with torch.no_grad():
+        logits = model(tensor.to(device))
+        logits_flip = model(torch.flip(tensor, dims=[3]).to(device))
+        probs = (
+            0.5 * F.softmax(logits, dim=1) + 0.5 * F.softmax(logits_flip, dim=1)
+        )[0].cpu().numpy().astype(np.float64)
+    return probs, tensor, roi_img
 
 
 def compute_gradcam_overlay(
     image: Image.Image,
     model_key: str,
-    batch: np.ndarray,
+    input_tensor: torch.Tensor,
     class_idx: int,
     alpha: float = 0.42,
 ) -> Image.Image | None:
-    """Compute a Grad-CAM heatmap overlay for VGG16-based models."""
+    """Compute a PyTorch Grad-CAM heatmap overlay for CNN/VGG16 models."""
     spec = MODEL_REGISTRY[model_key]
     if not spec["gradcam"]:
         return None
-
-    import tensorflow as tf
-
-    vgg_extractor, tail_layers = get_vgg_gradcam_parts(model_key)
-
-    img_tensor = tf.convert_to_tensor(batch, dtype=tf.float32)
-    with tf.GradientTape() as tape:
-        conv_out, vgg_out = vgg_extractor(img_tensor, training=False)
-        tape.watch(conv_out)
-        x = vgg_out
-        for layer in tail_layers[:-1]:
-            x = layer(x, training=False)
-        last_layer = tail_layers[-1]
-        # Compute pre-softmax logits so 100%-confidence predictions do not suffer
-        # from softmax gradient saturation (which would otherwise zero out Grad-CAM).
-        if hasattr(last_layer, "kernel") and last_layer.kernel is not None:
-            logits = tf.matmul(x, last_layer.kernel)
-            if getattr(last_layer, "bias", None) is not None:
-                logits = logits + last_layer.bias
-            class_score = logits[:, class_idx]
-        else:
-            class_score = last_layer(x, training=False)[:, class_idx]
-
-    grads = tape.gradient(class_score, conv_out)
-    if grads is None:
-        return None
-
-    pooled_grads = tf.reduce_mean(grads, axis=(0, 1, 2))
-    heatmap = tf.reduce_sum(conv_out[0] * pooled_grads, axis=-1)
-    heatmap = tf.maximum(heatmap, 0.0)
-    max_val = float(tf.reduce_max(heatmap))
-    if max_val > 1e-8:
-        heatmap = heatmap / max_val
-    heatmap_np = heatmap.numpy()
-
-    orig_rgb = image.convert("RGB")
-    heatmap_img = Image.fromarray(np.uint8(255 * heatmap_np)).resize(
-        orig_rgb.size, Image.Resampling.BICUBIC
+    model, _, device = load_pytorch_model(model_key)
+    return pytorch_gradcam_overlay(
+        model=model,
+        image=image,
+        input_tensor=input_tensor,
+        class_idx=class_idx,
+        alpha=alpha,
+        device=device,
     )
-    heatmap_norm = np.asarray(heatmap_img, dtype=np.float32) / 255.0
-    colored_rgba = matplotlib.colormaps["turbo"](heatmap_norm)
-    colored_rgb = (colored_rgba[..., :3] * 255).astype(np.float32)
-
-    orig_np = np.asarray(orig_rgb, dtype=np.float32)
-    blended = np.clip((1.0 - alpha) * orig_np + alpha * colored_rgb, 0, 255).astype(
-        np.uint8
-    )
-    return Image.fromarray(blended)
 
 
 # ---------------------------------------------------------------------------
-# Dataset helpers
+# Dataset & chart helpers
 # ---------------------------------------------------------------------------
 @st.cache_data(show_spinner=False)
 def list_dataset_images(split: str) -> dict[str, list[Path]]:
@@ -600,25 +760,62 @@ def build_probability_chart(probs: np.ndarray) -> go.Figure:
             x=df["Confidence (%)"],
             y=df["Class"],
             orientation="h",
-            marker=dict(color=df["Color"], line=dict(width=0)),
+            marker=dict(color=df["Color"], line=dict(width=0), cornerradius=6),
             text=[f"{v:.2f}%" for v in df["Confidence (%)"]],
             textposition="outside",
+            textfont=dict(family="JetBrains Mono, monospace", size=12, color="#e2e8f0"),
             cliponaxis=False,
+            hovertemplate="<b>%{y}</b><br>Confidence: %{x:.2f}%<extra></extra>",
         )
     )
     fig.update_layout(
-        height=245,
-        margin=dict(l=10, r=55, t=12, b=10),
+        height=215,
+        margin=dict(l=8, r=58, t=8, b=8),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         xaxis=dict(
-            range=[0, 108],
-            title="Confidence (%)",
-            gridcolor="rgba(148,163,184,0.16)",
+            range=[0, 110],
+            title="",
+            ticksuffix="%",
+            gridcolor="rgba(148,163,184,0.10)",
             zeroline=False,
+            tickfont=dict(family="JetBrains Mono, monospace", size=11, color="#64748b"),
         ),
-        yaxis=dict(title="", tickfont=dict(size=13)),
-        font=dict(color="#e2e8f0"),
+        yaxis=dict(title="", tickfont=dict(size=12.5, color="#cbd5e1")),
+        font=dict(family="Inter, sans-serif", color="#e2e8f0"),
+    )
+    return fig
+
+
+def build_confusion_matrix_fig(cm: list[list[int]]) -> go.Figure:
+    labels = [CLASS_INFO[c]["short"] for c in CLASS_NAMES]
+    z = np.array(cm)
+    fig = go.Figure(
+        data=go.Heatmap(
+            z=z,
+            x=labels,
+            y=labels,
+            text=z,
+            texttemplate="<b>%{text}</b>",
+            textfont=dict(family="JetBrains Mono, monospace", size=13),
+            colorscale=[
+                [0.0, "#0b1120"],
+                [0.25, "#0c3456"],
+                [0.6, "#0284c7"],
+                [1.0, "#38bdf8"],
+            ],
+            showscale=False,
+            hovertemplate="True: %{y}<br>Predicted: %{x}<br>Count: %{z}<extra></extra>",
+        )
+    )
+    fig.update_layout(
+        height=340,
+        margin=dict(l=10, r=10, t=12, b=10),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        xaxis=dict(title="Predicted Class", side="bottom", tickfont=dict(color="#cbd5e1")),
+        yaxis=dict(title="True Class", autorange="reversed", tickfont=dict(color="#cbd5e1")),
+        font=dict(family="Inter, sans-serif", color="#e2e8f0"),
     )
     return fig
 
@@ -626,12 +823,40 @@ def build_probability_chart(probs: np.ndarray) -> go.Figure:
 # ---------------------------------------------------------------------------
 # Sidebar
 # ---------------------------------------------------------------------------
+active_device = get_inference_device()
+gpu_short = (
+    f"CUDA · {_short_gpu_name(torch.cuda.get_device_name(0))}"
+    if active_device.type == "cuda"
+    else "CPU"
+)
+torch_short = torch.__version__.split("+")[0]
+
+BRAIN_SVG = """
+<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/>
+  <path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/>
+  <path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/>
+  <path d="M12 18v-5"/>
+</svg>
+"""
+
 with st.sidebar:
-    st.markdown("## 🧠 Model Settings")
+    st.markdown(
+        f"""
+        <div class="sidebar-brand">
+            <div class="sidebar-brand-icon">{BRAIN_SVG}</div>
+            <div>
+                <div class="sidebar-brand-title">NeuroScan PyTorch</div>
+                <div class="sidebar-brand-sub">MRI Diagnostic Controls</div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     available_keys = list(MODEL_REGISTRY.keys())
     selected_model_key = st.selectbox(
-        "Active Classification Model",
+        "Classification Model",
         options=available_keys,
         format_func=lambda k: MODEL_REGISTRY[k]["name"],
         index=0,
@@ -640,63 +865,85 @@ with st.sidebar:
     active_spec = MODEL_REGISTRY[selected_model_key]
     st.markdown(
         f"""
-        <div class="info-pill">
-            <div style="font-size:0.8rem;color:#94a3b8;margin-bottom:0.35rem;">ACTIVE MODEL DETAILS</div>
-            <div style="font-size:0.88rem;line-height:1.55;">
-                <b>Test Accuracy:</b> {active_spec['test_acc']:.2f}%<br/>
-                <b>Val Accuracy:</b> {active_spec['val_acc']:.2f}%<br/>
-                <b>Input:</b> {active_spec['input_size'][0]}×{active_spec['input_size'][1]} ({active_spec['color_mode']})<br/>
-                <b>Parameters:</b> {active_spec['params']}<br/>
-                <b>Source:</b> {active_spec['notebook']}
+        <div class="spec-card">
+            <div class="spec-row">
+                <span class="spec-key">Test Accuracy</span>
+                <span class="spec-val spec-val-accent">{active_spec['test_acc']:.2f}%</span>
+            </div>
+            <div class="spec-row">
+                <span class="spec-key">Val Accuracy</span>
+                <span class="spec-val">{active_spec['val_acc']:.2f}%</span>
+            </div>
+            <div class="spec-row">
+                <span class="spec-key">Resolution</span>
+                <span class="spec-val">{active_spec['input_size'][0]}×{active_spec['input_size'][1]} ROI</span>
+            </div>
+            <div class="spec-row">
+                <span class="spec-key">Parameters</span>
+                <span class="spec-val">{active_spec['params']}</span>
+            </div>
+            <div class="spec-row">
+                <span class="spec-key">Compute</span>
+                <span class="spec-val">{gpu_short}</span>
+            </div>
+            <div class="spec-row">
+                <span class="spec-key">Checkpoint</span>
+                <span class="spec-val">{active_spec['notebook']}</span>
             </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    st.divider()
-    st.markdown("### Visual & Analysis Options")
-
-    compare_all_models = st.toggle(
-        "Compare all 3 models side-by-side",
-        value=False,
-        help="Run VGG16 Fine-Tuned, Best ANN, and VGG16 Frozen simultaneously on the MRI scan.",
-    )
+    st.markdown('<div class="sidebar-section-title">Explainability & Comparison</div>', unsafe_allow_html=True)
 
     show_gradcam = st.toggle(
-        "Show Grad-CAM attention heatmap",
+        "Grad-CAM Attention Overlay",
         value=True,
         disabled=not active_spec["gradcam"],
-        help="Highlights which MRI regions influenced VGG16's decision (available for VGG16 models).",
+        help="Highlights which MRI regions drove the PyTorch model's decision.",
     )
 
     gradcam_alpha = 0.42
     if active_spec["gradcam"] and show_gradcam:
         gradcam_alpha = st.slider(
-            "Heatmap opacity",
+            "Heatmap Opacity",
             min_value=0.15,
             max_value=0.75,
             value=0.42,
             step=0.05,
         )
 
-    st.divider()
-    st.caption(
-        "Built with TensorFlow/Keras, Plotly & Streamlit.\n"
-        "Author: Alaa Abo Elfadl"
+    compare_all_models = st.toggle(
+        "Compare All 3 Models",
+        value=False,
+        help="Run VGG16 Fine-Tuned, VGG16 Frozen, and Best Custom CNN side-by-side with ensemble consensus.",
     )
 
+    st.divider()
+    st.caption(f"PyTorch {torch_short} · Auto-Crop ROI · TTA Enabled")
+
 # ---------------------------------------------------------------------------
-# Hero header
+# Compact Workstation Header
 # ---------------------------------------------------------------------------
+best_acc = MODEL_REGISTRY["vgg16_finetuned"]["test_acc"]
 st.markdown(
-    """
-    <div class="hero-card">
-        <div class="hero-title">🧠 Brain MRI Tumor Classification</div>
-        <p class="hero-subtitle">
-            Interactive deep learning diagnostic explorer powered by <b>VGG16 Transfer Learning</b>
-            and <b>Artificial Neural Networks (ANN)</b> trained on 7,200 brain MRI scans across 4 classes.
-        </p>
+    f"""
+    <div class="ws-header">
+        <div class="ws-title-group">
+            <div class="ws-logo">{BRAIN_SVG}</div>
+            <div>
+                <h1 class="ws-title">Brain MRI Tumor Classification</h1>
+                <p class="ws-subtitle">
+                    PyTorch VGG16 Transfer Learning &amp; Custom CNN Workstation · 4-Class Diagnostic Explorer
+                </p>
+            </div>
+        </div>
+        <div class="ws-pills">
+            <span class="ws-pill ws-pill-live"><span class="ws-dot"></span>{gpu_short}</span>
+            <span class="ws-pill">Test Acc {best_acc:.2f}%</span>
+            <span class="ws-pill">PyTorch {torch_short}</span>
+        </div>
     </div>
     """,
     unsafe_allow_html=True,
@@ -707,10 +954,10 @@ st.markdown(
 # ---------------------------------------------------------------------------
 tab_predict, tab_benchmarks, tab_dataset, tab_about = st.tabs(
     [
-        "🔬 MRI Diagnosis",
-        "📊 Model Benchmarks",
-        "📂 Dataset Explorer",
-        "ℹ️ About Project",
+        "MRI Diagnosis",
+        "Model Benchmarks",
+        "Dataset Explorer",
+        "About Project",
     ]
 )
 
@@ -725,17 +972,17 @@ with tab_predict:
     if has_local_test_data:
         input_options.append("Sample from Test Dataset")
 
-    # Handle jump from Dataset Explorer
     if "explorer_selected_path" in st.session_state:
         default_source_idx = 1 if has_local_test_data else 0
     else:
         default_source_idx = 0
 
     source_mode = st.radio(
-        "Choose MRI Image Source",
+        "Image Source",
         options=input_options,
         index=default_source_idx,
         horizontal=True,
+        label_visibility="collapsed",
     )
 
     input_image: Image.Image | None = None
@@ -747,14 +994,14 @@ with tab_predict:
         uploaded_file = st.file_uploader(
             "Upload a Brain MRI scan (JPG, JPEG, PNG)",
             type=["jpg", "jpeg", "png"],
-            help="Any standard grayscale or RGB brain MRI image.",
+            help="Grayscale or RGB axial/sagittal/coronal MRI scan. Black borders are auto-cropped.",
         )
         if uploaded_file is not None:
             input_image = Image.open(uploaded_file)
-            image_caption = f"Uploaded: {uploaded_file.name}"
+            image_caption = uploaded_file.name
     else:
         explorer_path_str = st.session_state.get("explorer_selected_path")
-        col_cls, col_idx, col_rand = st.columns([2, 3, 1.4])
+        col_cls, col_idx, col_rand = st.columns([2.2, 3.2, 1.1])
 
         default_cls = "glioma"
         if explorer_path_str:
@@ -764,7 +1011,7 @@ with tab_predict:
 
         with col_cls:
             sample_class = st.selectbox(
-                "True Class (Test Set)",
+                "Ground Truth Class",
                 options=CLASS_NAMES,
                 index=CLASS_NAMES.index(default_cls),
                 format_func=lambda c: f"{CLASS_INFO[c]['label']} ({len(test_images_map[c])})",
@@ -783,14 +1030,13 @@ with tab_predict:
                 st.session_state.pop("explorer_selected_path", None)
 
             with col_rand:
-                st.write("")
-                st.write("")
-                if st.button("🎲 Random", use_container_width=True):
+                st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+                if st.button("Shuffle", width="stretch"):
                     st.session_state[state_idx_key] = random.randint(0, len(cls_files) - 1)
 
             with col_idx:
                 selected_idx = st.slider(
-                    "Select Test MRI Index",
+                    "Test Scan Index",
                     min_value=0,
                     max_value=len(cls_files) - 1,
                     value=int(st.session_state[state_idx_key]),
@@ -799,18 +1045,28 @@ with tab_predict:
 
             sample_path = cls_files[selected_idx]
             input_image = Image.open(sample_path)
-            image_caption = f"{sample_path.name} — True label: {CLASS_INFO[sample_class]['label']}"
+            image_caption = sample_path.name
             ground_truth_class = sample_class
 
     if input_image is None:
-        st.info(
-            "👆 Upload a brain MRI image above or switch to **Sample from Test Dataset** "
-            "to run live predictions and Grad-CAM attention visualization."
+        st.markdown(
+            """
+            <div class="info-surface" style="text-align:center;padding:2.2rem 1.5rem;margin-top:0.5rem;">
+                <div style="font-size:1rem;font-weight:600;color:#f1f5f9;margin-bottom:0.35rem;">
+                    Ready for Brain MRI Analysis
+                </div>
+                <div style="font-size:0.86rem;color:#94a3b8;max-width:52ch;margin:0 auto;">
+                    Drop an MRI scan above or switch to <b>Sample from Test Dataset</b> to run
+                    GPU-accelerated PyTorch VGG16 classification with live Grad-CAM localization.
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
         )
     else:
         try:
-            with st.spinner(f"Running inference with {active_spec['short_name']}..."):
-                probs, batch = predict_image(input_image, selected_model_key)
+            with st.spinner(f"Running {active_spec['short_name']} on {gpu_short}..."):
+                probs, input_tensor, roi_image = predict_image(input_image, selected_model_key)
 
             pred_idx = int(np.argmax(probs))
             pred_class = CLASS_NAMES[pred_idx]
@@ -819,106 +1075,107 @@ with tab_predict:
 
             gradcam_img = None
             if active_spec["gradcam"] and show_gradcam:
-                with st.spinner("Generating Grad-CAM attention heatmap..."):
-                    gradcam_img = compute_gradcam_overlay(
-                        input_image,
-                        selected_model_key,
-                        batch,
-                        pred_idx,
-                        alpha=gradcam_alpha,
-                    )
+                gradcam_img = compute_gradcam_overlay(
+                    roi_image,
+                    selected_model_key,
+                    input_tensor,
+                    pred_idx,
+                    alpha=gradcam_alpha,
+                )
 
-            col_visual, col_result = st.columns([1.15, 1.0], gap="large")
+            col_visual, col_result = st.columns([1.22, 1.0], gap="large")
 
             with col_visual:
                 if gradcam_img is not None:
-                    img_c1, img_c2 = st.columns(2)
+                    img_c1, img_c2 = st.columns(2, gap="medium")
                     with img_c1:
                         st.image(
-                            input_image,
-                            caption="Original MRI Scan",
-                            use_container_width=True,
+                            roi_image,
+                            caption=f"Auto-Cropped ROI · {roi_image.size[0]}×{roi_image.size[1]}",
+                            width="stretch",
                         )
                     with img_c2:
                         st.image(
                             gradcam_img,
-                            caption="Grad-CAM Focus (VGG16 Block 5)",
-                            use_container_width=True,
+                            caption=f"Grad-CAM · {active_spec['gradcam_label']}",
+                            width="stretch",
                         )
                     st.markdown(
                         """
-                        <div style="display:flex;align-items:center;gap:10px;margin:0.2rem 0 0.75rem 0;
-                                    font-size:0.8rem;color:#cbd5e1;">
-                            <span>Low focus</span>
-                            <div style="flex:1;height:10px;border-radius:999px;
-                                        background:linear-gradient(90deg,#30123b,#4662d7,#36aaf9,#1ae4b6,#72fe5e,#c8ef34,#faba39,#f66b19,#cb2a04,#7a0403);">
-                            </div>
-                            <span>High focus (model attention)</span>
+                        <div class="gradcam-legend">
+                            <span>0.0 Low</span>
+                            <div class="gradcam-bar"></div>
+                            <span>1.0 Peak Focus</span>
                         </div>
                         """,
                         unsafe_allow_html=True,
                     )
                 else:
                     st.image(
-                        input_image,
-                        caption=image_caption,
-                        use_container_width=True,
+                        roi_image,
+                        caption=f"{image_caption} · Auto-Cropped ROI",
+                        width="stretch",
                     )
 
                 if ground_truth_class is not None:
                     if ground_truth_class == pred_class:
                         st.success(
-                            f"✅ Prediction matches ground truth (**{CLASS_INFO[ground_truth_class]['label']}**)."
+                            f"Match confirmed — Ground truth is **{CLASS_INFO[ground_truth_class]['label']}**."
                         )
                     else:
                         st.error(
-                            f"❌ Ground truth is **{CLASS_INFO[ground_truth_class]['label']}**, "
-                            f"but {active_spec['short_name']} predicted **{info['label']}**."
+                            f"Mismatch — Ground truth is **{CLASS_INFO[ground_truth_class]['label']}**, "
+                            f"predicted **{info['label']}**."
                         )
 
             with col_result:
                 st.markdown(
                     f"""
-                    <div class="diagnosis-card" style="background:{info['bg']}; border: 1px solid {info['color']}55;">
-                        <span class="diagnosis-badge" style="background:{info['color']}33; color:{info['color']};">
-                            {info['badge']}
-                        </span>
-                        <div class="diagnosis-label">{info['label']}</div>
-                        <div class="diagnosis-conf" style="color:{info['color']};">
-                            Confidence: {pred_conf:.2f}% &nbsp;·&nbsp; Model: {active_spec['short_name']}
+                    <div class="diag-card" style="background:{info['bg']}; border: 1px solid {info['border']};">
+                        <div class="diag-top">
+                            <span class="diag-badge" style="background:{info['color']}24; color:{info['color']};">
+                                {info['badge']}
+                            </span>
+                            <span class="diag-model-tag">{active_spec['short_name']}</span>
                         </div>
-                        <p class="diagnosis-desc">{info['summary']}</p>
+                        <div class="diag-main">
+                            <div class="diag-label">{info['label']}</div>
+                            <div class="diag-score" style="color:{info['color']};">{pred_conf:.2f}%</div>
+                        </div>
+                        <div class="diag-bar-track">
+                            <div class="diag-bar-fill" style="width:{min(100.0, pred_conf):.2f}%; background:{info['color']};"></div>
+                        </div>
+                        <p class="diag-desc">{info['summary']}</p>
                     </div>
                     """,
                     unsafe_allow_html=True,
                 )
 
-                st.markdown("#### Class Probability Distribution")
+                st.markdown('<div class="section-heading">Class Probability Distribution</div>', unsafe_allow_html=True)
                 st.plotly_chart(
                     build_probability_chart(probs),
-                    use_container_width=True,
+                    width="stretch",
                     config={"displayModeBar": False},
                 )
 
-            # Optional side-by-side comparison of all 3 saved models
             if compare_all_models:
                 st.divider()
-                st.markdown("### ⚖️ Side-by-Side Comparison Across All 3 Saved Models")
+                st.markdown('<div class="section-heading">Side-by-Side Comparison Across All 3 PyTorch Models</div>', unsafe_allow_html=True)
 
                 rows = []
                 chart_rows = []
                 all_probs_list = []
 
-                with st.spinner("Running all 3 saved models on this MRI scan..."):
+                with st.spinner("Evaluating all 3 PyTorch checkpoints..."):
                     for key, spec in MODEL_REGISTRY.items():
-                        p_vec, _ = predict_image(input_image, key)
+                        p_vec, _, _ = predict_image(input_image, key)
                         all_probs_list.append(p_vec)
                         top_i = int(np.argmax(p_vec))
                         top_c = CLASS_NAMES[top_i]
                         rows.append(
                             {
                                 "Model": spec["short_name"],
-                                "Predicted Class": CLASS_INFO[top_c]["label"],
+                                "Prediction": CLASS_INFO[top_c]["label"],
                                 "Confidence (%)": round(float(p_vec[top_i] * 100.0), 2),
                                 "Glioma (%)": round(float(p_vec[0] * 100.0), 2),
                                 "Meningioma (%)": round(float(p_vec[1] * 100.0), 2),
@@ -941,12 +1198,11 @@ with tab_predict:
                 ens_conf = float(avg_probs[ens_idx] * 100.0)
 
                 st.info(
-                    f"🤝 **3-Model Average Ensemble Consensus:** "
-                    f"**{CLASS_INFO[ens_class]['label']}** ({ens_conf:.2f}% average confidence)"
+                    f"**3-Model Ensemble Consensus:** **{CLASS_INFO[ens_class]['label']}** "
+                    f"({ens_conf:.2f}% mean confidence)"
                 )
 
-                comp_table_df = pd.DataFrame(rows)
-                st.dataframe(comp_table_df, use_container_width=True, hide_index=True)
+                st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
                 fig_comp = px.bar(
                     pd.DataFrame(chart_rows),
@@ -955,27 +1211,33 @@ with tab_predict:
                     color="Model",
                     barmode="group",
                     text_auto=".1f",
-                    color_discrete_sequence=["#38bdf8", "#a855f7", "#10b981"],
+                    color_discrete_sequence=["#38bdf8", "#a855f7", "#34d399"],
                 )
+                fig_comp.update_traces(marker_cornerradius=5)
                 fig_comp.update_layout(
-                    height=330,
+                    height=310,
                     margin=dict(l=10, r=10, t=20, b=10),
                     paper_bgcolor="rgba(0,0,0,0)",
                     plot_bgcolor="rgba(0,0,0,0)",
-                    yaxis=dict(range=[0, 108], gridcolor="rgba(148,163,184,0.16)"),
-                    font=dict(color="#e2e8f0"),
+                    yaxis=dict(range=[0, 108], gridcolor="rgba(148,163,184,0.12)"),
+                    font=dict(family="Inter, sans-serif", color="#e2e8f0"),
                     legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
                 )
-                st.plotly_chart(fig_comp, use_container_width=True)
+                st.plotly_chart(fig_comp, width="stretch", config={"displayModeBar": False})
 
         except Exception as err:
             st.error(f"Could not run inference: {err}")
 
     st.markdown(
         """
-        <div class="disclaimer-box">
-            <b>⚠️ Medical Disclaimer:</b> This application is intended solely for educational and research purposes.
-            It is not a certified medical device and must not be used as a substitute for professional clinical diagnosis.
+        <div class="disclaimer-bar">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;margin-top:2px;">
+                <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
+            </svg>
+            <div>
+                <b style="color:#fde68a;">Research &amp; Educational Use Only:</b>
+                This workstation is not a certified medical device and must not replace clinical neuroradiology evaluation.
+            </div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -985,19 +1247,25 @@ with tab_predict:
 # TAB 2 — MODEL BENCHMARKS
 # ===========================================================================
 with tab_benchmarks:
+    ft_acc = MODEL_REGISTRY["vgg16_finetuned"]["test_acc"]
+    ft_val = MODEL_REGISTRY["vgg16_finetuned"]["val_acc"]
+    fr_acc = MODEL_REGISTRY["vgg16_frozen"]["test_acc"]
+    cnn_acc = MODEL_REGISTRY["custom_cnn"]["test_acc"]
+
     k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Best Overall (VGG16 FT)", "86.19%", "+1.32% vs ANN")
-    k2.metric("Best ANN (Exp 5)", "84.87%", "64×64 Grayscale")
-    k3.metric("Total Dataset Scans", "7,200", "5,600 Train / 1,600 Test")
-    k4.metric("Tumor Classes", "4", "Balanced (1,800 each)")
+    k1.metric("VGG16 Fine-Tuned", f"{ft_acc:.2f}%", f"{ft_acc - cnn_acc:+.2f}% vs Custom CNN")
+    k2.metric("Validation Peak", f"{ft_val:.2f}%", "224×224 Brain ROI")
+    k3.metric("VGG16 Frozen", f"{fr_acc:.2f}%", "Frozen ImageNet Base")
+    k4.metric("Best Custom CNN", f"{cnn_acc:.2f}%", "128×128 From Scratch")
 
-    st.divider()
+    st.markdown("<div style='height:0.65rem;'></div>", unsafe_allow_html=True)
 
-    st.markdown("### 🏆 All 10 Experiments — Train vs Validation vs Test Accuracy")
+    st.markdown('<div class="section-heading">PyTorch Experiments — Train vs Validation vs Test Accuracy</div>', unsafe_allow_html=True)
+    all_families = sorted(EXPERIMENTS_DATA["Family"].unique().tolist())
     family_filter = st.multiselect(
         "Filter by Architecture Family",
-        options=["VGG16 Transfer Learning", "Custom CNN", "ANN"],
-        default=["VGG16 Transfer Learning", "Custom CNN", "ANN"],
+        options=all_families,
+        default=all_families,
     )
 
     filtered_df = EXPERIMENTS_DATA[EXPERIMENTS_DATA["Family"].isin(family_filter)].sort_values(
@@ -1019,59 +1287,85 @@ with tab_benchmarks:
             barmode="group",
             text_auto=".1f",
             color_discrete_map={
-                "Train Acc (%)": "#64748b",
+                "Train Acc (%)": "#475569",
                 "Val Acc (%)": "#38bdf8",
-                "Test Acc (%)": "#10b981",
+                "Test Acc (%)": "#34d399",
             },
         )
+        fig_exp.update_traces(marker_cornerradius=5)
         fig_exp.update_layout(
-            height=430,
-            margin=dict(l=10, r=10, t=20, b=10),
+            height=380,
+            margin=dict(l=10, r=10, t=16, b=10),
             paper_bgcolor="rgba(0,0,0,0)",
             plot_bgcolor="rgba(0,0,0,0)",
-            xaxis=dict(tickangle=-22, title=""),
-            yaxis=dict(range=[0, 108], gridcolor="rgba(148,163,184,0.16)"),
-            font=dict(color="#e2e8f0"),
+            xaxis=dict(tickangle=-14, title="", tickfont=dict(size=11.5)),
+            yaxis=dict(range=[0, 108], gridcolor="rgba(148,163,184,0.12)"),
+            font=dict(family="Inter, sans-serif", color="#e2e8f0"),
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
         )
-        st.plotly_chart(fig_exp, use_container_width=True)
+        st.plotly_chart(fig_exp, width="stretch", config={"displayModeBar": False})
 
         st.dataframe(
             filtered_df.reset_index(drop=True),
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
 
     st.divider()
-    st.markdown("### 🎯 Per-Class Test Performance (1,600 Test Scans — 400 per Class)")
+    b_col1, b_col2 = st.columns([1.3, 1.0], gap="large")
 
-    metric_choice = st.radio(
-        "Select Classification Metric",
-        options=["F1-Score", "Precision", "Recall"],
-        horizontal=True,
-    )
+    with b_col1:
+        _n_test = int(METRICS_DATA.get("test_size", 1524))
+        st.markdown(f'<div class="section-heading">Per-Class Test Performance ({_n_test:,} Scans)</div>', unsafe_allow_html=True)
+        if not PER_CLASS_METRICS.empty:
+            metric_choice = st.radio(
+                "Metric",
+                options=["F1-Score", "Precision", "Recall"],
+                horizontal=True,
+                label_visibility="collapsed",
+            )
+            fig_cls = px.bar(
+                PER_CLASS_METRICS,
+                x="Class",
+                y=metric_choice,
+                color="Model",
+                barmode="group",
+                text_auto=".1f",
+                color_discrete_map={
+                    "VGG16 Fine-Tuned": "#38bdf8",
+                    "VGG16 Frozen": "#c084fc",
+                    "Best Custom CNN": "#34d399",
+                },
+            )
+            fig_cls.update_traces(marker_cornerradius=5)
+            fig_cls.update_layout(
+                height=340,
+                margin=dict(l=10, r=10, t=16, b=10),
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                yaxis=dict(
+                    range=[0, 108],
+                    title=f"{metric_choice} (%)",
+                    gridcolor="rgba(148,163,184,0.12)",
+                ),
+                font=dict(family="Inter, sans-serif", color="#e2e8f0"),
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+            )
+            st.plotly_chart(fig_cls, width="stretch", config={"displayModeBar": False})
+        else:
+            st.info("Run `python -m src.train` to populate per-class benchmark metrics.")
 
-    fig_cls = px.bar(
-        PER_CLASS_METRICS,
-        x="Class",
-        y=metric_choice,
-        color="Model",
-        barmode="group",
-        text_auto=".2f",
-        color_discrete_map={"VGG16 Fine-Tuned": "#38bdf8", "Best ANN": "#a855f7"},
-    )
-    fig_cls.update_layout(
-        height=350,
-        margin=dict(l=10, r=10, t=20, b=10),
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)",
-        yaxis=dict(range=[0, 108], title=f"{metric_choice} (%)", gridcolor="rgba(148,163,184,0.16)"),
-        font=dict(color="#e2e8f0"),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-    )
-    st.plotly_chart(fig_cls, use_container_width=True)
-
-    st.dataframe(PER_CLASS_METRICS, use_container_width=True, hide_index=True)
+    with b_col2:
+        st.markdown('<div class="section-heading">Confusion Matrix — VGG16 Fine-Tuned</div>', unsafe_allow_html=True)
+        cm = METRICS_DATA.get("best_confusion_matrix")
+        if cm:
+            st.plotly_chart(
+                build_confusion_matrix_fig(cm),
+                width="stretch",
+                config={"displayModeBar": False},
+            )
+        else:
+            st.info("Confusion matrix will appear after running `python -m src.train`.")
 
 # ===========================================================================
 # TAB 3 — DATASET EXPLORER
@@ -1084,7 +1378,7 @@ with tab_dataset:
     if total_local == 0:
         st.warning(
             "Local dataset folder `data/brain-tumor-mri-dataset/` was not found. "
-            "Showing reference dataset summary (5,600 training + 1,600 testing scans)."
+            "Showing reference split summary (5,600 training + 1,600 testing scans)."
         )
         dist_df = pd.DataFrame(
             [
@@ -1116,21 +1410,22 @@ with tab_dataset:
         text_auto=True,
         color_discrete_map={"Training": "#38bdf8", "Testing": "#818cf8"},
     )
+    fig_dist.update_traces(marker_cornerradius=5)
     fig_dist.update_layout(
-        height=310,
-        margin=dict(l=10, r=10, t=20, b=10),
+        height=290,
+        margin=dict(l=10, r=10, t=16, b=10),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
-        yaxis=dict(gridcolor="rgba(148,163,184,0.16)"),
-        font=dict(color="#e2e8f0"),
+        yaxis=dict(gridcolor="rgba(148,163,184,0.12)"),
+        font=dict(family="Inter, sans-serif", color="#e2e8f0"),
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
     )
-    st.plotly_chart(fig_dist, use_container_width=True)
+    st.plotly_chart(fig_dist, width="stretch", config={"displayModeBar": False})
 
     if total_local > 0:
         st.divider()
-        st.markdown("### 🖼️ Sample MRI Gallery")
-        g_col1, g_col2, g_col3, g_col4 = st.columns([1.4, 1.8, 1.2, 1.2])
+        st.markdown('<div class="section-heading">Sample MRI Gallery</div>', unsafe_allow_html=True)
+        g_col1, g_col2, g_col3, g_col4 = st.columns([1.4, 1.8, 1.1, 1.1])
         with g_col1:
             gallery_split = st.selectbox("Split", ["Testing", "Training"])
         with g_col2:
@@ -1140,11 +1435,10 @@ with tab_dataset:
                 format_func=lambda c: CLASS_INFO[c]["label"],
             )
         with g_col3:
-            gallery_count = st.selectbox("Images to show", [4, 8], index=0)
+            gallery_count = st.selectbox("Count", [4, 8], index=0)
         with g_col4:
-            st.write("")
-            st.write("")
-            if st.button("🔀 Shuffle Gallery", use_container_width=True):
+            st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+            if st.button("Shuffle Gallery", width="stretch"):
                 st.session_state["gallery_seed"] = random.randint(1, 1_000_000)
 
         seed_val = st.session_state.get("gallery_seed", 42)
@@ -1154,63 +1448,64 @@ with tab_dataset:
         if files:
             rng = random.Random(seed_val)
             chosen = rng.sample(files, k=min(gallery_count, len(files)))
-            cols = st.columns(4)
+            cols = st.columns(4, gap="medium")
             for idx, img_path in enumerate(chosen):
                 with cols[idx % 4]:
                     st.image(
                         Image.open(img_path),
                         caption=img_path.name,
-                        use_container_width=True,
+                        width="stretch",
                     )
                     if gallery_split == "Testing":
                         if st.button(
-                            "🔬 Diagnose",
+                            "Diagnose",
                             key=f"diag_{img_path.name}_{idx}",
-                            use_container_width=True,
+                            width="stretch",
                         ):
                             st.session_state["explorer_selected_path"] = str(img_path)
                             st.toast(
-                                f"Loaded {img_path.name} — switch to the 🔬 MRI Diagnosis tab!",
-                                icon="🧠",
+                                f"Loaded {img_path.name} — switch to the MRI Diagnosis tab."
                             )
 
 # ===========================================================================
 # TAB 4 — ABOUT PROJECT
 # ===========================================================================
 with tab_about:
-    st.markdown("### 📌 Project Overview")
-    st.write(
-        "This project investigates deep learning approaches for multi-class brain tumor "
-        "classification from MRI scans using the Kaggle **Brain Tumor MRI Dataset** "
-        "(7,200 images across 4 balanced classes: Glioma, Meningioma, Pituitary, and No Tumor)."
-    )
-
-    col_a, col_b = st.columns(2)
+    col_a, col_b = st.columns(2, gap="large")
     with col_a:
         st.markdown(
-            """
-            #### 🧪 Architectures Evaluated
-            1. **Artificial Neural Networks (ANN)** (`01_BrainTumor_ANN.ipynb`)
-               - Input: `64×64` Grayscale, normalized via built-in `Rescaling(1/255)`
-               - 5 progressive experiments from Shallow ANN (`79.62%`) to Deep Regularized ANN with RMSprop & Class Weights (`84.87%`)
-            2. **Custom Convolutional Neural Networks** (`02_BrainTumor_CNN_VGG16.ipynb`)
-               - Input: `128×128` RGB, `Rescaling(1/255)`
-               - Baseline CNN (`83.88%`), Deeper CNN + BN + GAP (`79.25%`), and Medical Data Augmentation (`72.00%`)
-            3. **VGG16 Transfer Learning** (`02_BrainTumor_CNN_VGG16.ipynb`)
-               - Input: `128×128` RGB + `vgg16.preprocess_input`
-               - Frozen Feature Extractor (`83.44%`) → Unfrozen Block 5 Fine-Tuning (**`86.19%`**, `100%` recall on No Tumor, `98.5%` recall on Pituitary)
-            """
+            f"""
+            <div class="info-surface">
+                <h4>PyTorch Architectures Evaluated</h4>
+                <p>
+                    Trained and evaluated on the Kaggle <b>Brain Tumor MRI Dataset</b> (4 classes:
+                    Glioma, Meningioma, Pituitary, and No Tumor) with automatic
+                    <b>Brain ROI Contour Cropping</b> to eliminate black-border shortcut learning.
+                </p>
+                <ul>
+                    <li><b>Custom CNNs (128×128 ROI):</b> Baseline 2-block CNN, Deeper 4-block CNN + BatchNorm + GAP + Dropout, and Augmented Deeper CNN.</li>
+                    <li><b>VGG16 Frozen (224×224 ROI):</b> Pretrained ImageNet backbone paired with GAP + BatchNorm1d + Dense(256) + Dropout(0.5).</li>
+                    <li><b>VGG16 Fine-Tuned (224×224 ROI):</b> Unfrozen Blocks 4 &amp; 5 trained with differential <code>AdamW</code> learning rates, CosineAnnealingLR, Label Smoothing (0.05), and CUDA AMP — reaching <b>{best_acc:.2f}%</b> test accuracy (<b>{ft_val:.2f}%</b> validation).</li>
+                </ul>
+            </div>
+            """,
+            unsafe_allow_html=True,
         )
 
     with col_b:
         st.markdown(
-            """
-            #### 🛠️ Tech Stack & Reproducibility
-            - **Deep Learning:** TensorFlow / Keras 3
-            - **Web Interface:** Streamlit + Plotly Interactive Charts
-            - **Explainability:** Grad-CAM on `VGG16 / block5_conv3`
-            - **Large Model Hosting:** Git LFS (`.keras` weights included in repo)
-            - **Dataset Source:** [Brain Tumor MRI Dataset – Kaggle](https://www.kaggle.com/datasets/masoudnickparvar/brain-tumor-mri-dataset)
-            - **Repository:** [AlaaAboElfadl/Brain-MRI-Tumor-Classification](https://github.com/AlaaAboElfadl/Brain-MRI-Tumor-Classification)
-            """
+            f"""
+            <div class="info-surface">
+                <h4>Engineering Stack &amp; Reproducibility</h4>
+                <ul>
+                    <li><b>Framework:</b> PyTorch <code>{torch.__version__}</code> + Torchvision (CUDA AMP)</li>
+                    <li><b>Explainability:</b> Native PyTorch hook-based Grad-CAM on <code>VGG16 features[29]</code> (<code>block5_conv3</code>) using pre-softmax logits</li>
+                    <li><b>Inference Preprocessing:</b> Connected-component Brain ROI Auto-Cropping + Horizontal-Flip Test-Time Augmentation (TTA)</li>
+                    <li><b>Training Entrypoint:</b> <code>python -m src.train</code> (exports compact <code>fp16</code> <code>.pt</code> checkpoints &amp; <code>metrics.json</code>)</li>
+                    <li><b>Notebook:</b> <code>notebookes/02_BrainTumor_CNN_VGG16.ipynb</code> (pure PyTorch)</li>
+                    <li><b>Dataset:</b> <a href="https://www.kaggle.com/datasets/masoudnickparvar/brain-tumor-mri-dataset" target="_blank" style="color:#38bdf8;">Brain Tumor MRI Dataset — Kaggle</a></li>
+                </ul>
+            </div>
+            """,
+            unsafe_allow_html=True,
         )
