@@ -11,7 +11,7 @@ from typing import Any
 
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 
-import matplotlib.cm as mpl_cm
+import matplotlib
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -554,7 +554,7 @@ def compute_gradcam_overlay(
         orig_rgb.size, Image.Resampling.BICUBIC
     )
     heatmap_norm = np.asarray(heatmap_img, dtype=np.float32) / 255.0
-    colored_rgba = mpl_cm.get_cmap("turbo")(heatmap_norm)
+    colored_rgba = matplotlib.colormaps["turbo"](heatmap_norm)
     colored_rgb = (colored_rgba[..., :3] * 255).astype(np.float32)
 
     orig_np = np.asarray(orig_rgb, dtype=np.float32)
