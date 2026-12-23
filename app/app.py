@@ -239,7 +239,7 @@ st.markdown(
         font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
     }
 
-    /* Auto-hiding Streamlit top toolbar (revealed by small arrow for 5s) */
+    /* Auto-hiding Streamlit top toolbar (revealed by small arrow for 3s) */
     footer, [data-testid="stDecoration"] {
         display: none !important;
     }
@@ -702,7 +702,7 @@ components.html(
         const btn = doc.createElement('button');
         btn.id = 'ns-toolbar-tab';
         btn.type = 'button';
-        btn.title = 'Show top bar (auto-hides in 5s)';
+        btn.title = 'Show top bar (auto-hides in 3s)';
         btn.setAttribute('aria-label', 'Show top bar');
         btn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>';
         doc.body.appendChild(btn);
@@ -713,7 +713,7 @@ components.html(
             hideTimer = window.parent.setTimeout(() => {
                 doc.body.classList.remove('ns-toolbar-open');
                 hideTimer = null;
-            }, 5000);
+            }, 3000);
         };
 
         const openToolbar = () => {
