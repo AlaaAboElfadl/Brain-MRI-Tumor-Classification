@@ -27,10 +27,51 @@ A PyTorch deep learning workstation for 4-class brain MRI tumor classification (
 | **No Tumor** | 98.28% | **100.00%** | **99.13%** | 400 |
 | **Pituitary** | 98.51% | 99.25% | 98.88% | 400 |
 
+## Streamlit Dashboard
+
+An interactive Streamlit dashboard that brings together the project's PyTorch models, Grad-CAM explainability, benchmark results, and brain MRI dataset exploration.
+
+### Dashboard Pages
+
+- **MRI Diagnosis:** Allows users to generate 4-class brain tumor predictions using two modes:
+  - **Upload MRI Image:** Upload any external `JPG`, `JPEG`, or `PNG` brain MRI scan with automatic Brain ROI contour cropping and Horizontal-Flip TTA.
+  - **Sample from Test Dataset:** Browse or shuffle any of the `1,524` cleaned test scans (`324` Glioma, `400` Meningioma, `400` No Tumor, `400` Pituitary) and verify predictions against ground truth.
+- **Model Benchmarks:** Evaluates and compares all 5 PyTorch experiments (`VGG16 Fine-Tuned`, `VGG16 Frozen`, and `Custom CNNs`), per-class Precision/Recall/F1-Score metrics, and the interactive confusion matrix (`97.97%` test accuracy).
+- **Dataset Explorer:** Visualizes the Training (`5,600`) vs. Testing (`1,524`) class distribution and provides an interactive MRI gallery with one-click jump to diagnosis.
+- **About Project:** Summarizes the PyTorch architectures, preprocessing pipeline, and engineering stack.
+
+### Live Dashboard
+
+Explore the interactive Brain MRI Tumor Classification Dashboard online.
+
+[Open Dashboard](https://brain-mri-tumor-classification-xmdgmkkevynb6zvvom8hox.streamlit.app/)
+
+Scan the QR code to access the dashboard:
+
+<p align="center">
+  <img src="assets/streamlit_qr.png" alt="Streamlit Dashboard QR Code" width="220" />
+</p>
+
+### Diagnostic Features
+
+- Automatic Brain ROI contour cropping and Horizontal-Flip Test-Time Augmentation (`TTA`).
+- Native PyTorch Grad-CAM attention heatmap overlay (`VGG16 Block 5` & `Custom CNN Conv2`) with adjustable opacity.
+- Side-by-side comparison across all three trained PyTorch models (`VGG16 Fine-Tuned`, `VGG16 Frozen`, `Best Custom CNN`) with a 3-model ensemble consensus.
+- 4-class probability distribution and clinical category interpretation.
+
+## Limitations
+
+- Trained exclusively on 2D brain MRI slices across four categories (`Glioma`, `Meningioma`, `No Tumor`, `Pituitary`); out-of-domain scans or non-MRI images are outside the model's scope.
+- Does not perform pixel-level tumor segmentation or volumetric 3D MRI analysis (Grad-CAM provides coarse spatial attention localization only).
+- `76` non-512×512 out-of-domain images were removed from `Testing/glioma` for the cleaned in-domain benchmark (`97.97%`; raw 1,600-scan accuracy is `94.19%`).
+- Intended strictly for academic and research demonstration and is not clinically validated for medical diagnosis.
+
 ## Project Structure
 
 ```text
-brain-mri-tumor-classification-pytorch/
+Brain-MRI-Tumor-Classification/
+├── assets/
+│   └── streamlit_qr.png               # QR code linking to the live Streamlit dashboard
 ├── src/
 │   ├── __init__.py
 │   ├── models.py          # BaselineCNN, DeeperCNN, VGG16BrainTumor + fp16 checkpoints
@@ -40,6 +81,8 @@ brain-mri-tumor-classification-pytorch/
 ├── app/
 │   ├── app.py             # Interactive PyTorch + Streamlit clinical workstation
 │   └── .streamlit/config.toml
+├── .streamlit/
+│   └── config.toml
 ├── notebookes/
 │   └── 02_BrainTumor_CNN_VGG16.ipynb   # Pure PyTorch training & evaluation notebook
 ├── data/
