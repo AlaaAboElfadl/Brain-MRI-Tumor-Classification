@@ -824,8 +824,8 @@ def compute_gradcam_overlay(
 # Dataset & chart helpers
 # ---------------------------------------------------------------------------
 @st.cache_data(show_spinner=False)
-def list_dataset_images(split: str) -> dict[str, list[Path]]:
-    split_dir = TRAIN_DIR if split == "Training" else TEST_DIR
+def list_dataset_images(split: str, data_dir_str: str = str(DATA_DIR)) -> dict[str, list[Path]]:
+    split_dir = Path(data_dir_str) / ("Training" if split == "Training" else "Testing")
     result: dict[str, list[Path]] = {cls: [] for cls in CLASS_NAMES}
     if not split_dir.is_dir():
         return result
@@ -836,7 +836,7 @@ def list_dataset_images(split: str) -> dict[str, list[Path]]:
                 [
                     p
                     for p in cls_dir.iterdir()
-                    if p.suffix.lower() in {".jpg", ".jpeg", ".png"}
+                    if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png"}
                 ]
             )
     return result
