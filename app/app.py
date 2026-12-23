@@ -11,6 +11,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1 as components
 import torch
 import torch.nn.functional as F
 from PIL import Image
@@ -238,13 +239,56 @@ st.markdown(
         font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
     }
 
-    /* Hide default Streamlit deploy toolbar & footer chrome */
-    #MainMenu, footer, [data-testid="stToolbar"], [data-testid="stDecoration"], [data-testid="stStatusWidget"] {
+    /* Auto-hiding Streamlit top toolbar (revealed by small arrow for 5s) */
+    footer, [data-testid="stDecoration"] {
         display: none !important;
     }
     header[data-testid="stHeader"] {
-        background: transparent !important;
-        height: 0.75rem !important;
+        background: rgba(7, 11, 20, 0.90) !important;
+        backdrop-filter: blur(10px);
+        border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+        transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease !important;
+        transform: translateY(-100%);
+        opacity: 0;
+        pointer-events: none;
+    }
+    body.ns-toolbar-open header[data-testid="stHeader"] {
+        transform: translateY(0) !important;
+        opacity: 1 !important;
+        pointer-events: auto !important;
+    }
+    #ns-toolbar-tab {
+        position: fixed;
+        top: 0;
+        right: 18px;
+        z-index: 999999;
+        width: 34px;
+        height: 18px;
+        border: 1px solid rgba(56, 189, 248, 0.32);
+        border-top: none;
+        border-radius: 0 0 9px 9px;
+        background: rgba(13, 19, 34, 0.92);
+        color: #7dd3fc;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+        transition: opacity 0.22s ease, background 0.18s ease, height 0.18s ease;
+        padding: 0;
+    }
+    #ns-toolbar-tab:hover {
+        background: rgba(18, 28, 48, 0.98);
+        border-color: rgba(56, 189, 248, 0.65);
+        height: 22px;
+    }
+    body.ns-toolbar-open #ns-toolbar-tab {
+        opacity: 0;
+        pointer-events: none;
+    }
+    /* Remove extra height from hidden 0px script iframe wrapper */
+    iframe[height="0"] {
+        display: none !important;
     }
 
     /* Selection & scrollbar theming */
@@ -646,6 +690,58 @@ st.markdown(
     </style>
     """,
     unsafe_allow_html=True,
+)
+
+components.html(
+    """
+    <script>
+    (function() {
+        const doc = window.parent.document;
+        if (!doc || doc.getElementById('ns-toolbar-tab')) return;
+
+        const btn = doc.createElement('button');
+        btn.id = 'ns-toolbar-tab';
+        btn.type = 'button';
+        btn.title = 'Show top bar (auto-hides in 5s)';
+        btn.setAttribute('aria-label', 'Show top bar');
+        btn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>';
+        doc.body.appendChild(btn);
+
+        let hideTimer = null;
+        const scheduleHide = () => {
+            if (hideTimer) window.parent.clearTimeout(hideTimer);
+            hideTimer = window.parent.setTimeout(() => {
+                doc.body.classList.remove('ns-toolbar-open');
+                hideTimer = null;
+            }, 5000);
+        };
+
+        const openToolbar = () => {
+            doc.body.classList.add('ns-toolbar-open');
+            scheduleHide();
+        };
+
+        btn.addEventListener('click', openToolbar);
+
+        const attachHeaderHover = () => {
+            const header = doc.querySelector('header[data-testid="stHeader"]');
+            if (!header || header.dataset.nsHoverBound) return;
+            header.dataset.nsHoverBound = '1';
+            header.addEventListener('mouseenter', () => {
+                if (hideTimer) window.parent.clearTimeout(hideTimer);
+            });
+            header.addEventListener('mouseleave', () => {
+                if (doc.body.classList.contains('ns-toolbar-open')) {
+                    scheduleHide();
+                }
+            });
+        };
+        attachHeaderHover();
+        window.parent.setTimeout(attachHeaderHover, 1200);
+    })();
+    </script>
+    """,
+    height=0,
 )
 
 
