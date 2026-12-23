@@ -45,7 +45,7 @@ st.set_page_config(
 # ---------------------------------------------------------------------------
 # Project constants & metadata
 # ---------------------------------------------------------------------------
-DATA_DIR = BASE_DIR / "data" / "brain-tumor-mri-dataset"
+DATA_DIR = BASE_DIR / "data"
 TRAIN_DIR = DATA_DIR / "Training"
 TEST_DIR = DATA_DIR / "Testing"
 MODELS_DIR = BASE_DIR / "saved_models_cnn_vgg"
@@ -1473,7 +1473,7 @@ with tab_dataset:
 
     if total_local == 0:
         st.warning(
-            "Local dataset folder `data/brain-tumor-mri-dataset/` was not found. "
+            "Local dataset folder `data/` was not found. "
             "Showing reference split summary (5,600 training + 1,600 testing scans)."
         )
         dist_df = pd.DataFrame(

@@ -64,7 +64,9 @@ def locate_project_root(start: Path | None = None) -> Path:
     origin = (start or Path(__file__).resolve()).resolve()
     candidates = [origin, *origin.parents]
     for candidate in candidates:
-        if (candidate / "data" / "brain-tumor-mri-dataset").is_dir():
+        if (candidate / "data" / "Training").is_dir() or (
+            candidate / "data" / "brain-tumor-mri-dataset"
+        ).is_dir():
             return candidate
     return Path(__file__).resolve().parent.parent
 
@@ -73,9 +75,10 @@ def locate_dataset(base_dir: Path | None = None) -> Tuple[Path, Path]:
     """Locate Training/ and Testing/ directories of the Brain Tumor MRI dataset."""
     root = base_dir or locate_project_root()
     candidates = [
+        root / "data",
+        Path("data"),
+        Path("../data"),
         root / "data" / "brain-tumor-mri-dataset",
-        Path("data/brain-tumor-mri-dataset"),
-        Path("../data/brain-tumor-mri-dataset"),
     ]
     for path in candidates:
         train_dir = path / "Training"
@@ -83,7 +86,7 @@ def locate_dataset(base_dir: Path | None = None) -> Tuple[Path, Path]:
         if train_dir.is_dir() and test_dir.is_dir():
             return train_dir.resolve(), test_dir.resolve()
     raise FileNotFoundError(
-        "Could not locate data/brain-tumor-mri-dataset/{Training,Testing}."
+        "Could not locate data/{Training,Testing}."
     )
 
 

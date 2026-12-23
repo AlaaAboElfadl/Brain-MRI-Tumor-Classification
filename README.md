@@ -47,7 +47,8 @@ Brain-MRI-Tumor-Classification/
 ├── notebookes/
 │   └── 02_BrainTumor_CNN_VGG16.ipynb   # Pure PyTorch training & evaluation notebook
 ├── data/
-│   └── brain-tumor-mri-dataset/{Training,Testing}/
+│   ├── Training/
+│   └── Testing/
 ├── saved_models_cnn_vgg/
 │   ├── best_brain_vgg16_finetuned.pt
 │   ├── exp4_vgg16_frozen.pt
